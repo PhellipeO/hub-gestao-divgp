@@ -1,0 +1,127 @@
+<!--
+  ============================================================================
+  DIVGP › Registros Manuais › aba Meta AOC — TELA (roda no navegador). Usa os filtros de mês/unidade dos Registros (carregarEm).
+  ============================================================================
+  ModuloMetaAoc → #divgp-meta-aoc-conteudo. Meta do AOC (Acordo Organizativo de Compromissos): 5% de ajuste manual de ponto.
+  Mostra: onde estamos, a evolução mês a mês rumo aos 5%, cenários "e se atuarmos?" e onde atuar primeiro.
+  Usa os mesmos dados dos Registros Manuais. Servidor: getMetaAoc (DIVGP_RegistrosManuais_Servidor.gs). Mapa: ARQUITETURA.md
+-->
+<script>
+class ModuloMetaAoc extends PainelBase {
+  constructor() { super(); this.f = { mes: '', lotacao: 'Todos' }; this.montado = false; }
+
+  load() {
+    const alvo = this.el('divgp-meta-aoc-conteudo');
+    if (!this.montado) {
+      alvo.innerHTML = `
+        <div class="row g-2 mb-3 p-3 bg-white shadow-sm rounded-3 border mx-0">
+          <div class="col-md-3"><label class="form-label fw-bold small text-muted mb-1">Mês</label><select id="aoc-mes" class="form-select form-select-sm"></select></div>
+          <div class="col-md-6"><label class="form-label fw-bold small text-muted mb-1">Unidade</label><select id="aoc-lot" class="form-select form-select-sm"></select></div>
+        </div>
+        <div id="aoc-corpo"></div>`;
+      this.el('aoc-mes').addEventListener('change', e => { this.f.mes = e.target.value; this.carregar(); });
+      this.el('aoc-lot').addEventListener('change', e => { this.f.lotacao = e.target.value; this.carregar(); });
+      this.montado = true;
+    }
+    this.carregar();
+  }
+
+  // Dentro de Registros Manuais (aba Meta AOC): usa os filtros de mês e unidade da tela dos Registros
+  carregarEm(alvoId, filtros) {
+    this.f = Object.assign({}, filtros);
+    this.el(alvoId).innerHTML = '<div id="aoc-corpo"></div>';
+    this.embutido = true;
+    this.carregar();
+  }
+
+  carregar() {
+    this.el('aoc-corpo').innerHTML = this.carregando('Calculando a meta...');
+    google.script.run.withSuccessHandler(d => { this.d = d; this.render(); })
+      .withFailureHandler(e => this.el('aoc-corpo').innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`).getMetaAoc(this.f);
+  }
+
+  pc(v) { return String(v).replace('.', ',') + '%'; }
+  pp(v) { return String(Math.round(v * 10) / 10).replace('.', ','); }   // pontos percentuais
+
+  render() {
+    this.destruirGraficos();
+    const d = this.d;
+    if (!d) { this.el('aoc-corpo').innerHTML = this.semDados('Nenhum registro manual carregado. Os dados vêm do arquivo mensal do ponto (DIVGP › Registros Manuais).'); return; }
+    const mesSel = this.el('aoc-mes'), lot = this.el('aoc-lot');
+    if (mesSel) mesSel.innerHTML = d.meses.slice().reverse().map(m => `<option value="${m}" ${m === d.mesSel ? 'selected' : ''}>${this.rotMes(m)}</option>`).join('');
+    if (lot) lot.innerHTML = '<option value="Todos">Hospital inteiro</option>' + d.lotacoes.map(l => `<option value="${esc(l)}" ${l === this.f.lotacao ? 'selected' : ''}>${esc(l)}</option>`).join('');
+
+    const falta = Math.max(0, d.atual - d.meta), atingida = d.atual <= d.meta;
+    const rotPrev = d.previsao ? this.rotMes(d.previsao.mes) : (d.ritmo === null ? '—' : 'não chega');
+    const frasePrev = d.ritmo === null ? 'precisa de pelo menos 3 meses de dados'
+      : d.previsao ? `caindo ${this.pp(-d.ritmo)} ponto(s) por mês, a meta chega em cerca de ${d.previsao.meses} mês(es)`
+      : (atingida ? 'meta já atingida' : `no ritmo atual (${d.ritmo > 0 ? 'subindo' : 'estável'} ${this.pp(Math.abs(d.ritmo))} ponto(s) por mês) a meta não é atingida`);
+
+    this.el('aoc-corpo').innerHTML = `
+      <div class="small text-muted mb-2">Mês analisado: <b>${this.rotMes(d.mesSel)}</b> · ${this.f.lotacao === 'Todos' ? 'hospital inteiro' : esc(this.f.lotacao)} · meta do AOC: <b>${this.pc(d.meta)}</b> de ajuste manual</div>
+      <div class="row g-3 mb-3">
+        ${this.kpi('Ajuste manual hoje', this.pc(d.atual), `de cada 100 marcações de ponto, ${this.pp(d.atual)} foram ajuste manual · meta ${this.pc(d.meta)}`, !atingida)}
+        ${this.kpi('Distância da meta', atingida ? 'atingida' : this.pp(falta) + '%', atingida ? 'o índice já está em 5% ou menos' : `quanto falta baixar para chegar a ${this.pc(d.meta)} (de ${this.pc(d.atual)} para ${this.pc(d.meta)})`)}
+        ${this.kpi('Ajustes a menos', this.n(d.ajustesParaMeta), `no mês, de ${this.n(d.manual)} ajustes, quantos precisariam ter sido no relógio para bater a meta`)}
+        ${this.kpi('Previsão pelo ritmo', rotPrev, frasePrev, !d.previsao && !atingida)}
+      </div>
+      <div class="row g-3 mb-3">
+        ${this.pergunta('Estamos chegando perto da meta?', 'Índice de ajuste manual mês a mês. A linha verde é a meta de 5%: as barras ficam verdes quando chegam nela. A barra com contorno azul é o mês analisado.', this.canvas('aoc-g-evolucao', 300), 'col-12')}
+      </div>
+      <div class="row g-3 mb-3">
+        ${this.pergunta('E se atuarmos?', 'Para quanto o índice de ajuste manual cairia em cada ação.', this.htmlCenarios(d), 'col-12')}
+      </div>
+      <div class="row g-3 mb-3">
+        ${this.pergunta('Onde atuar primeiro?', 'Unidades com mais ajustes acima de 5% no mês (quantos ajustes precisariam deixar de existir para a unidade chegar à meta). As 10 primeiras são as do cenário acima.', this.htmlOndeAtuar(d), 'col-12')}
+      </div>
+      <div class="small text-muted"><i class="bi bi-info-circle me-1"></i>Índice = ajustes manuais ÷ (manuais + relógio) no mês. O arquivo do ponto traz só quem teve pelo menos 1 ajuste; por isso o índice é calculado entre essas pessoas. Reincidente = ajuste manual em 3 meses seguidos.</div>`;
+
+    // Evolução com a linha da meta
+    const ev = d.evolucao, meta = d.meta;
+    this.grafico('aoc-g-evolucao', {
+      data: { labels: ev.map(e => this.rotMes(e.mes)), datasets: [
+        { type: 'line', label: 'Meta AOC (5%)', data: ev.map(() => meta), borderColor: corHub('--hub-verde'), borderDash: [6, 4], pointRadius: 0, borderWidth: 2, order: 1 },
+        { type: 'bar', label: 'Ajuste manual (%)', data: ev.map(e => e.indice), borderRadius: 3, order: 2,
+          backgroundColor: ev.map(e => corHub(e.indice <= meta ? '--hub-verde' : '--hub-laranja')),
+          borderColor: ev.map(e => e.mes === d.mesSel ? corHub('--hub-azul') : 'rgba(0,0,0,0)'), borderWidth: 3 }] },
+      options: { scales: { x: { grid: { display: false } }, y: { grid: this.grade(), beginAtZero: true, ticks: { callback: v => v + '%' } } },
+        plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } }, tooltip: { callbacks: { label: c => `${c.dataset.label}: ${this.pc(c.raw)}` } } } }
+    });
+  }
+
+  // "E se atuarmos?" (24/10/2026, texto pedido pelo usuário): três frases "Se …, nosso índice passa a ser X%", lado a lado
+  htmlCenarios(d) {
+    const pega = id => d.cenarios.filter(c => c.id === id)[0] || { pessoas: 0, indice: d.atual };
+    const falta = Math.max(0, d.atual - d.meta);
+    const cards = [
+      [pega('reinc'), 'Se os reincidentes melhorarem,', c => `${this.n(c.pessoas)} reincidentes passam a ter no máximo 5% de ajuste manual`],
+      [pega('onde10'), 'Se atuarmos nas 10 principais unidades,', c => `as 10 primeiras de "Onde atuar primeiro" (${this.n(c.pessoas)} pessoas) chegam a 5%`],
+      [pega('reinc_onde10'), 'Se atuarmos nos reincidentes e nas 10 principais unidades,', c => `as duas ações juntas (${this.n(c.pessoas)} pessoas)`]
+    ];
+    const card = ([c, frase, detalhe]) => {
+      const parte = falta ? Math.round(Math.min(Math.max(0, d.atual - c.indice), falta) / falta * 100) : 100;
+      const vazio = !c.pessoas;
+      return `<div class="col-lg-4"><div class="border rounded-3 p-3 h-100 d-flex flex-column">
+        <div class="fw-semibold">${frase}</div>
+        <div class="small text-muted">nosso índice passa a ser</div>
+        <div class="fw-bold my-1" style="font-size: 2.2rem; font-family: var(--hub-fonte-titulo); color: var(${c.indice <= d.meta ? '--hub-verde' : '--hub-azul'});">${vazio ? '—' : this.pc(c.indice)}</div>
+        <div class="small text-muted mb-2">${vazio ? 'sem pessoas para simular neste mês' : detalhe(c)}</div>
+        ${vazio || !falta ? '' : `<div class="mt-auto"><div style="height:10px; border-radius:5px; background:#eef1f5;"><div style="width:${parte}%; height:10px; border-radius:5px; background:var(--hub-azul);"></div></div>
+          <div class="small mt-1"><b>${parte}%</b> do caminho até a meta</div></div>`}
+      </div></div>`;
+    };
+    return `<div class="small mb-3">Hoje o índice é <b style="color:var(--hub-laranja)">${this.pc(d.atual)}</b> e a meta do AOC é <b style="color:var(--hub-verde)">${this.pc(d.meta)}</b>. "Melhorar" = a pessoa passa a ter no máximo 5% das próprias marcações em ajuste manual; o resto no relógio.</div>
+      <div class="row g-3">${cards.map(card).join('')}</div>`;
+  }
+
+  htmlOndeAtuar(d) {
+    if (!d.ondeAtuar.length) return this.semDados();
+    return `<div style="max-height: 420px; overflow:auto;"><table class="table table-sm table-hover align-middle small mb-0" id="aoc-tab-onde">
+      <thead class="table-light" style="position: sticky; top: 0;"><tr><th>Unidade</th><th class="text-end">Índice</th><th class="text-end">Ajustes acima de 5%</th><th class="text-end">Reincid.</th></tr></thead>
+      <tbody>${d.ondeAtuar.map(u => `<tr><td>${esc(u.nome)}</td><td class="text-end ${u.indice > d.meta ? 'text-danger' : 'text-success'}">${this.pc(u.indice)}</td><td class="text-end fw-bold">${this.n(u.excesso)}</td><td class="text-end">${u.reincidentes || '—'}</td></tr>`).join('')}</tbody></table></div>
+      <div class="text-end mt-2"><button class="btn btn-sm btn-light border" onclick="Exportador.copiarTabelaSimples('aoc-tab-onde')"><i class="bi bi-clipboard me-1"></i>Copiar</button></div>`;
+  }
+
+  rotMes(m) { const [a, n] = String(m).split('-'); return ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'][Number(n) - 1] + '/' + a; }
+}
+</script>

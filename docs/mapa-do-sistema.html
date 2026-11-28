@@ -1,0 +1,183 @@
+<title>Mapa do HUB DIVGP</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700;800&family=Inter:wght@400;500;600&display=swap">
+<style>
+  /* Layout: uma coluna de leitura; diagrama no topo, depois tabelas por assunto (fontes → telas → dependências → regra) */
+  :root {
+    --bg: #f8f9fa; --surface: #ffffff; --fg: #1d2733; --muted: #5d6b7a; --line: #dde3ea;
+    --azul: #164b9b; --verde: #2f8f42; --laranja: #c96a12; --vermelho: #b3261e; --chip: #e8eef8;
+    --display: "Montserrat", "Segoe UI", system-ui, sans-serif; --body: "Inter", "Segoe UI", system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+    --bg: #11161d; --surface: #18202a; --fg: #e4e9ef; --muted: #9aa7b5; --line: #2a3542;
+    --azul: #7fa8ee; --verde: #6cc77d; --laranja: #f0a35c; --vermelho: #f08a82; --chip: #22314a; color-scheme: dark } }
+  :root[data-theme="dark"] {
+    --bg: #11161d; --surface: #18202a; --fg: #e4e9ef; --muted: #9aa7b5; --line: #2a3542;
+    --azul: #7fa8ee; --verde: #6cc77d; --laranja: #f0a35c; --vermelho: #f08a82; --chip: #22314a; color-scheme: dark }
+  body { background: var(--bg); color: var(--fg); font-family: var(--body); font-size: 15px; line-height: 1.55; }
+  .pagina { max-width: 1080px; margin: 0 auto; padding-block: 32px 64px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: 36px; }
+  h1, h2 { font-family: var(--display); text-wrap: balance; margin: 0; color: var(--azul); }
+  h1 { font-size: clamp(26px, 4vw, 36px); font-weight: 800; }
+  h2 { font-size: 20px; font-weight: 700; }
+  p { margin: 0; max-width: 68ch; }
+  .sub { color: var(--muted); }
+  .secao { display: grid; gap: 14px; min-width: 0; }
+  .numeros { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .numero { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .numero b { display: block; font-family: var(--display); font-size: 28px; color: var(--azul); font-variant-numeric: tabular-nums; }
+  .numero span { font-size: 13px; color: var(--muted); }
+  .rolagem { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+  table { border-collapse: collapse; width: 100%; min-width: 720px; font-size: 14px; }
+  th, td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  th { font-family: var(--display); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 700; }
+  tr:last-child td { border-bottom: 0; }
+  .chip { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 99px; background: var(--chip); color: var(--azul); margin: 1px 2px 1px 0; white-space: nowrap; }
+  .risco { font-weight: 600; }
+  .risco.alto { color: var(--vermelho); } .risco.medio { color: var(--laranja); } .risco.baixo { color: var(--verde); }
+  .diagrama { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px; overflow-x: auto; }
+  .regra { background: var(--surface); border-left: 4px solid var(--verde); border-radius: 6px; padding: 14px 18px; display: grid; gap: 6px; }
+  ol, ul { margin: 0; padding-left: 20px; }
+  code { font-size: 13px; background: var(--chip); padding: 0 5px; border-radius: 4px; }
+</style>
+
+<main class="pagina">
+  <header class="secao">
+    <h1>Mapa do HUB DIVGP</h1>
+    <p class="sub">De onde vem cada dado, que tela ele alimenta, quem vê e onde um arquivo depende de outro. Situação em 24/10/2026, conta dona <code>conta-dona@exemplo.com</code>.</p>
+  </header>
+
+  <section class="secao" aria-label="Tamanho do sistema">
+    <div class="numeros">
+      <div class="numero"><b>5</b><span>fontes de dados que alguém precisa trazer</span></div>
+      <div class="numero"><b>6</b><span>relatórios publicados</span></div>
+      <div class="numero"><b>2</b><span>telas de gestão (Organograma e Comunicações)</span></div>
+      <div class="numero"><b>3</b><span>cadastros digitados no app</span></div>
+      <div class="numero"><b>2</b><span>tipos de aviso por e-mail (Banco de Horas e Registros)</span></div>
+    </div>
+  </section>
+
+  <section class="secao">
+    <h2>Como os dados andam</h2>
+    <p class="sub">Da esquerda para a direita: o arquivo que entra, a aba da Planilha Mestre onde ele fica e as telas que leem essa aba. As linhas tracejadas são as dependências entre arquivos.</p>
+    <div class="diagrama">
+<pre class="mermaid">
+flowchart LR
+  subgraph F[Fontes]
+    CNES[Export do CNES<br/>.xlsx]
+    REG[Registros manuais<br/>.csv por mês]
+    BH[Banco de horas<br/>bh-expirar-MM-AAAA]
+    LOT[Lotacionograma<br/>.xlsx]
+    USOST[Planilha da USOST<br/>lida direto]
+  end
+  subgraph M[Planilha Mestre]
+    QG[(Quadro-Geral)]
+    RM[(Registros-Manuais)]
+    BHA[(UAP-Banco-Horas)]
+    LTA[(Lotacionograma)]
+    AFG[(Afastamentos-Geral)]
+    EST[(Estrutura)]
+    USU[(Usuarios)]
+  end
+  subgraph T[Telas]
+    T1[Quadro Geral]
+    T2[Quantitativo por Vínculo]
+    T3[Registros Manuais]
+    T4[Banco de Horas]
+    T5[Auditoria de Alocação]
+    T6[Afastamentos Geral]
+    T7[Organograma]
+    T8[Login e Usuários]
+  end
+  CNES --> QG --> T1 & T2
+  REG --> RM --> T3
+  BH --> BHA --> T4
+  LOT --> LTA --> T5
+  USOST --> AFG --> T6
+  QG -.lotações e chefes.-> EST --> T7
+  USU --> T8
+  USU -.chefe de cada unidade.-> EST
+  EST -.quem vê o quê.-> T8
+  EST -.para quem vai o e-mail.-> T3 & T4
+</pre>
+    </div>
+  </section>
+
+  <section class="secao">
+    <h2>Fontes de dados</h2>
+    <div class="rolagem"><table>
+      <thead><tr><th>Arquivo</th><th>Como entra</th><th>Frequência</th><th>Aba na Mestre</th><th>Alimenta</th></tr></thead>
+      <tbody>
+        <tr><td><b>Export do CNES</b><br><span class="sub">ativos e desligados</span></td><td>Pasta DIVGP [01] + Sincronizar</td><td>Mensal (quando houver)</td><td>Quadro-Geral</td><td><span class="chip">Quadro Geral</span><span class="chip">Quantitativo por Vínculo</span><span class="chip">Organograma</span></td></tr>
+        <tr><td><b>Registros manuais</b><br><span class="sub">1 CSV por mês</span></td><td>Pasta DIVGP [02] + Sincronizar · reenviar o mês substitui</td><td>Mensal</td><td>Registros-Manuais</td><td><span class="chip">Registros Manuais</span></td></tr>
+        <tr><td><b>Banco de horas a expirar</b><br><span class="sub">mês de vencimento no nome</span></td><td>Pasta UAP/1 + Sincronizar · reenviar o mês substitui</td><td>Mensal (~2 meses antes)</td><td>UAP-Banco-Horas</td><td><span class="chip">Banco de Horas</span></td></tr>
+        <tr><td><b>Lotacionograma</b></td><td>Pasta DIVGP [03] + Sincronizar</td><td>Quando atualizado</td><td>Lotacionograma</td><td><span class="chip">Auditoria de Alocação</span></td></tr>
+        <tr><td><b>Planilha da USOST</b><br><span class="sub">mantida pela equipe da USOST</span></td><td>Lida direto; o app guarda uma cópia sem nomes no Sincronizar ou em "Atualizar dados"</td><td>Contínua</td><td>Afastamentos-Geral</td><td><span class="chip">Afastamentos Geral</span><span class="chip">Fator de Bradford</span></td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="secao">
+    <h2>Cadastros feitos dentro do app</h2>
+    <div class="rolagem"><table>
+      <thead><tr><th>Cadastro</th><th>Onde se edita</th><th>Aba</th><th>Usado por</th></tr></thead>
+      <tbody>
+        <tr><td><b>Organograma</b><br><span class="sub">posição das unidades, nível de acesso, e-mail da unidade</span></td><td>Organograma</td><td>Estrutura · _LogEstrutura</td><td>Login (o que cada um vê) · destinatários dos avisos · filtro por unidade</td></tr>
+        <tr><td><b>Usuários</b><br><span class="sub">quem entra, unidade, papel (chefe titular ou interino)</span></td><td>Organograma › Usuários e acessos</td><td>Usuarios · PedidosAcesso · _LogAcesso</td><td>Login · chefe de cada unidade no organograma e nos avisos</td></tr>
+        <tr><td><b>Textos e tratativas</b><br><span class="sub">modelos de e-mail e SEI, MS e SES, reuniões e processos</span></td><td>Comunicações · Plano de Auditoria · Quantitativo por Vínculo</td><td>Modelos · Acoes-Registros · Acoes-BancoHoras · _LogNotificacoes</td><td>Avisos e acompanhamento</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="secao">
+    <h2>Telas e quem vê</h2>
+    <div class="rolagem"><table>
+      <thead><tr><th>Área › Tela</th><th>Depende de</th><th>Quem vê</th><th>Ação</th></tr></thead>
+      <tbody>
+        <tr><td><b>DIVGP › Quadro Geral</b></td><td>CNES</td><td>Total + chefes (só a própria área)</td><td>Só acompanhamento</td></tr>
+        <tr><td><b>DIVGP › Quantitativo por Vínculo</b></td><td>CNES + MS/SES digitados</td><td>Acesso total</td><td>—</td></tr>
+        <tr><td><b>DIVGP › Registros Manuais</b></td><td>CSV do ponto · organograma e usuários para os e-mails</td><td>Total + chefes (só a própria área)</td><td>Aviso às chefias no dia 20 · Plano de Auditoria</td></tr>
+        <tr><td><b>DIVGP › Voluntários</b></td><td>—</td><td>Acesso total</td><td>Em construção</td></tr>
+        <tr><td><b>DIVGP › Auditoria de Alocação</b></td><td>Lotacionograma</td><td>Acesso total</td><td>Formato antigo</td></tr>
+        <tr><td><b>UAP › Banco de Horas a Expirar</b></td><td>Arquivo do ponto · organograma e usuários para os e-mails</td><td>Total + chefes (só a própria área)</td><td>Aviso às chefias · minuta SEI · Plano de Auditoria</td></tr>
+        <tr><td><b>USOST › Afastamentos Geral</b></td><td>Planilha da USOST</td><td>Total + chefes (só a área, sem nomes); CID só para a USOST e as gerências</td><td>Só acompanhamento (Bradford sem nomes)</td></tr>
+        <tr><td><b>Organograma</b></td><td>CNES + usuários</td><td>Admin GERAL</td><td>Define níveis de acesso</td></tr>
+        <tr><td><b>Comunicações</b></td><td>Organograma, usuários e o log de envios</td><td>Admins</td><td>Modelos de texto e histórico</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="secao">
+    <h2>Onde um arquivo depende de outro</h2>
+    <p class="sub">São os pontos que podem quebrar quando algo muda fora do app. Vale olhar aqui antes de trocar um arquivo ou um nome.</p>
+    <div class="rolagem"><table>
+      <thead><tr><th>Dependência</th><th>O que acontece se mudar</th><th>Risco</th></tr></thead>
+      <tbody>
+        <tr><td>Nomes de lotação do CNES ↔ organograma</td><td>Lotação nova ou renomeada fica "sem lugar" até ser encaixada em Organograma › Pendências; o chefe dela não vê os dados</td><td><span class="risco medio">Médio</span></td></tr>
+        <tr><td>Nomes de lotação do ponto e do banco de horas ↔ CNES</td><td>Se a grafia divergir, o filtro por unidade esconde aquela lotação dos chefes (hoje 55 de 56 batem)</td><td><span class="risco medio">Médio</span></td></tr>
+        <tr><td>Nomes de lotação da planilha da USOST ↔ CNES</td><td>Não conferido: o chefe pode ver o Afastamentos Geral vazio</td><td><span class="risco alto">Alto</span></td></tr>
+        <tr><td>Planilha da USOST ↔ conta dona do app</td><td>Se perder o compartilhamento com o divgpcontroles, o Afastamentos Geral para de atualizar</td><td><span class="risco medio">Médio</span></td></tr>
+        <tr><td>Lista de usuários ↔ organograma ↔ avisos</td><td>Unidade sem chefe na lista recebe o aviso só no e-mail da unidade</td><td><span class="risco baixo">Baixo</span></td></tr>
+        <tr><td>Cota de ~100 e-mails por dia</td><td>Envios além da cota ficam para o dia seguinte; 10 por dia reservados para links de acesso</td><td><span class="risco baixo">Baixo</span></td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="secao">
+    <h2>Ainda não existe</h2>
+    <ul>
+      <li><b>UAP:</b> Horas Extras, Férias a Vencer, Redução de Carga Horária, PCD, Faltas Injustificadas, Sem Registro no Ponto, Sobreaviso, Pontos Homologados (pastas criadas no Drive, sem tela).</li>
+      <li><b>UDP:</b> nenhum relatório.</li>
+      <li><b>DIVGP:</b> Voluntários (em construção).</li>
+      <li><b>Pausado:</b> arquivo de afastamentos do ponto (alimentaria USOST, UAP e UDP) e o envio automático de avisos.</li>
+    </ul>
+  </section>
+
+  <section class="regra">
+    <h2>Regra para crescer sem complicar</h2>
+    <ol>
+      <li>Relatório novo usa <b>um arquivo só</b> e não cruza com outro, a não ser pela lotação (necessária para o filtro por unidade).</li>
+      <li>Antes de entrar, ganha uma linha em cada tabela deste mapa: fonte, aba, tela, quem vê e ação.</li>
+      <li>Se tiver aviso por e-mail, ganha data própria no calendário de envios, sem estourar a cota.</li>
+    </ol>
+  </section>
+</main>

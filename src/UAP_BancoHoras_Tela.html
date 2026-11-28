@@ -1,0 +1,370 @@
+<!--
+  ============================================================================
+  UAP › Banco de Horas a Expirar — TELA (roda no navegador)
+  ============================================================================
+  ModuloBancoHoras → #uap-banco-horas-conteudo. Painel (com histórico) · Dados · Plano Auto (e-mails às chefias, minuta SEI) · Plano de Auditoria (reunião, SEI, observação, feito — aba Acoes-BancoHoras). Servidor: UAP_BancoHoras_Servidor.gs.
+  Mapa completo do projeto: ARQUITETURA.md
+-->
+<script>
+// ============================================================================
+// UAP › BANCO DE HORAS A EXPIRAR — Painel · Dados · Plano de Ação (e-mails às chefias)
+// Servidor: getPainelBancoHoras · previaEmailBancoHoras · enviarEmailBancoHoras · salvarEmailChefia
+// ============================================================================
+class ModuloBancoHoras extends PainelBase {
+  constructor() {
+    super();
+    this.container = document.getElementById('uap-banco-horas-conteudo');
+    this.filtros = { mes: '', lotacao: 'Todos', cargo: 'Todos', tipo: 'Todos' };
+    this.p = null;
+    this.soAviso = true;
+    this.montado = false;
+  }
+
+  hm(min) { const a = Math.abs(min || 0); return (min < 0 ? '−' : min > 0 ? '+' : '') + Math.floor(a / 60) + ':' + String(a % 60).padStart(2, '0'); }
+  horas(min) { return Math.round(Math.abs(min) / 60).toLocaleString('pt-BR') + ' h'; }
+  rotMes(m) { const [a, n] = m.split('-'); return ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'].at(Number(n) - 1) + '/' + a; }
+
+  montar() {
+    this.container.innerHTML = `
+      <div class="row g-2 mb-3 p-3 bg-white shadow-sm rounded-3 border mx-0">
+        <div class="col-md-3"><label class="form-label fw-bold small text-muted mb-1">Vence em</label><select id="filtroBHMes" class="form-select form-select-sm"></select></div>
+        <div class="col-md-3"><label class="form-label fw-bold small text-muted mb-1">Lotação</label><select id="filtroBHLotacao" class="form-select form-select-sm"></select></div>
+        <div class="col-md-2"><label class="form-label fw-bold small text-muted mb-1">Saldo</label><select id="filtroBHTipo" class="form-select form-select-sm">
+          <option value="Todos">Positivo e negativo</option><option value="Positivo">Só positivo</option><option value="Negativo">Só negativo</option></select></div>
+        <div class="col-md-2"><label class="form-label fw-bold small text-muted mb-1">Cargo</label><select id="filtroBHCargo" class="form-select form-select-sm"></select></div>
+        <div class="col-md-2 d-flex align-items-end"><button class="btn btn-sm btn-outline-secondary w-100" onclick="App.bancoHoras.limparFiltros()"><i class="bi bi-x-circle me-1"></i>Limpar filtros</button></div>
+      </div>
+      <ul class="nav nav-tabs mb-3" role="tablist">
+        <li class="nav-item"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#bh-painel" type="button"><i class="bi bi-bar-chart-fill me-1"></i>Painel</button></li>
+        <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#bh-dados" type="button"><i class="bi bi-people me-1"></i>Dados</button></li>
+        <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#bh-acoes" type="button"><i class="bi bi-envelope me-1"></i>Plano Auto <span class="badge bg-danger ms-1 d-none" id="bh-badge-pendentes"></span></button></li>
+        <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#bh-auditoria" type="button"><i class="bi bi-clipboard-check me-1"></i>Plano de Auditoria</button></li>
+      </ul>
+      <div class="tab-content pb-5">
+        <div class="tab-pane fade show active" id="bh-painel"></div>
+        <div class="tab-pane fade" id="bh-dados"></div>
+        <div class="tab-pane fade" id="bh-acoes"></div>
+        <div class="tab-pane fade" id="bh-auditoria"></div>
+      </div>
+      <div class="modal fade" id="bh-modal" tabindex="-1"><div class="modal-dialog modal-lg modal-dialog-scrollable"><div class="modal-content">
+        <div class="modal-header"><h6 class="modal-title" id="bh-modal-titulo">Prévia do e-mail</h6><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
+        <div class="modal-body" id="bh-modal-corpo"></div>
+        <div class="modal-footer" id="bh-modal-rodape"></div>
+      </div></div></div>`;
+    [['filtroBHMes', 'mes'], ['filtroBHLotacao', 'lotacao'], ['filtroBHCargo', 'cargo'], ['filtroBHTipo', 'tipo']]
+      .forEach(([id, campo]) => this.el(id).addEventListener('change', e => { this.filtros[campo] = e.target.value; this.carregar(); }));
+    this.montado = true;
+  }
+
+  load() { if (!this.montado) this.montar(); this.carregar(); }
+
+  carregar() {
+    ['bh-painel', 'bh-dados', 'bh-acoes', 'bh-auditoria'].forEach(id => this.el(id).innerHTML = this.carregando('Calculando...'));
+    google.script.run
+      .withSuccessHandler(p => {
+        if (!p) { this.el('bh-painel').innerHTML = '<div class="alert alert-info">Nenhum banco de horas carregado. Coloque o relatório (ex.: <b>bh-expirar-11-2026.xlsx</b>) na pasta <b>UAP/1 Banco de Horas a Expirar</b> e clique em Sincronizar.</div>'; this.el('bh-dados').innerHTML = ''; this.el('bh-acoes').innerHTML = ''; this.el('bh-auditoria').innerHTML = ''; return; }
+        this.p = p;
+        this.preencherFiltros();
+        this.destruirGraficos();
+        this.renderPainel(); this.renderDados();
+        if (HubAcesso.ctx && HubAcesso.ctx.restrito) {   // chefes de unidade/divisão: sem Plano Auto/Auditoria (são da UAP/DIVGP)
+          document.querySelectorAll('#uap-banco-horas-conteudo [data-bs-target="#bh-acoes"], #uap-banco-horas-conteudo [data-bs-target="#bh-auditoria"]').forEach(b => b.parentElement.classList.add('d-none'));
+        } else { this.renderAcoes(); this.carregarAuditoria(); }
+      })
+      .withFailureHandler(e => this.el('bh-painel').innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`)
+      .getPainelBancoHoras(this.filtros);
+  }
+
+  preencherFiltros() {
+    const p = this.p;
+    const sMes = this.el('filtroBHMes');
+    sMes.innerHTML = p.meses.slice().reverse().map(m => `<option value="${esc(m)}">${esc(this.rotMes(m))}</option>`).join(''); sMes.value = p.mesSel;
+    const sLot = this.el('filtroBHLotacao');
+    sLot.innerHTML = '<option value="Todos">Todas as lotações</option>' + p.opcoes.lotacoes.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join(''); sLot.value = this.filtros.lotacao;
+    const sCar = this.el('filtroBHCargo');
+    sCar.innerHTML = '<option value="Todos">Todos os cargos</option>' + p.opcoes.cargos.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join(''); sCar.value = this.filtros.cargo;
+    this.el('filtroBHTipo').value = this.filtros.tipo;
+    const b = this.el('bh-badge-pendentes');
+    b.classList.toggle('d-none', !p.kpis.lotacoesPendentes); b.innerText = p.kpis.lotacoesPendentes;
+  }
+
+  limparFiltros() { this.filtros = { mes: '', lotacao: 'Todos', cargo: 'Todos', tipo: 'Todos' }; this.carregar(); }
+
+  // ============================================================ PAINEL
+  renderPainel() {
+    const p = this.p, k = p.kpis, lim = p.limiteMin / 60;
+    const prazo = this.data(p.prazoAviso), venc = this.data(p.vencimento);
+    const fraseprazo = p.diasParaPrazo >= 0 ? `faltam <b>${p.diasParaPrazo} dias</b> · ${p.antecedencia} dias antes do vencimento (${venc})` : `<b class="text-danger">prazo passou há ${-p.diasParaPrazo} dias</b> · vencimento ${venc}`;
+    this.el('bh-painel').innerHTML = `
+      <div class="small text-muted mb-2">Saldos que vencem em <b>${this.rotMes(p.mesSel)}</b> (${venc}). Só entram no aviso saldos de <b>${lim}h ou mais</b>, para cima ou para baixo.</div>
+      <div class="row g-3 mb-3">
+        ${this.kpi('Pessoas a avisar', this.n(k.aviso), `de ${this.n(k.total)} com saldo · as demais têm menos de ${lim}h e não conseguem folgar`)}
+        ${this.kpi('Horas positivas a vencer', this.horas(k.horasPos), `${this.n(k.pessoasPos)} pessoas · horas que o hospital deve: se não compensadas, impactam o orçamento`)}
+        ${this.kpi('Horas negativas a vencer', this.horas(k.horasNeg), `${this.n(k.pessoasNeg)} pessoas · horas que os empregados devem repor`)}
+        ${this.kpi('Avisar as chefias até', prazo, fraseprazo, p.diasParaPrazo < 15 && k.lotacoesPendentes > 0)}
+      </div>
+      <div class="row g-3 mb-3">
+        ${this.pergunta('Onde estão os saldos?', `Lotações com mais horas a vencer (${lim}h ou mais). Azul = positivo (à direita); laranja = negativo (à esquerda). Clique para filtrar.`, `<div style="position: relative; height: ${Math.max(300, Math.min(p.lotacoes.length, 15) * 26 + 60)}px;"><canvas id="bh-g-lotacoes"></canvas></div>`, 'col-lg-7')}
+        ${this.pergunta('Como evoluiu?', p.evolucao.length > 1 ? 'Horas a vencer (acima do limite) em cada mês carregado. Mostra se o problema cresce ou diminui.' : 'Aparece a partir do 2º mês carregado. Cada relatório mensal vira um ponto aqui.', this.canvas('bh-g-evolucao', 300), 'col-lg-5')}
+      </div>
+      <div class="row g-3">
+        ${this.pergunta('Quem mais acumula?', `Pessoas com mais horas positivas somadas em ${p.mesesAte} ${p.mesesAte === 1 ? 'mês' : 'meses'}. Em vermelho: <b>recorrentes</b> (acima de ${lim}h em ${p.recorrenteMeses} meses ou mais). Passe o mouse para ver a lotação; use o filtro de Lotação para ver uma unidade.`, `<div style="position: relative; height: ${Math.max(260, p.acumuladores.length * 24 + 40)}px;"><canvas id="bh-g-acumuladores"></canvas></div>`, 'col-12')}
+      </div>`;
+
+    // Lotações: barras divergentes (positivo à direita, negativo à esquerda)
+    const L = p.lotacoes.slice(0, 15);
+    this.grafico('bh-g-lotacoes', {
+      type: 'bar',
+      data: { labels: L.map(l => l.nome), datasets: [
+        { label: 'Positivo (h)', data: L.map(l => Math.round(l.pos / 60)), backgroundColor: corHub('--hub-azul'), borderRadius: 3 },
+        { label: 'Negativo (h)', data: L.map(l => Math.round(l.neg / 60)), backgroundColor: corHub('--hub-cat-4'), borderRadius: 3 }] },
+      options: { indexAxis: 'y', scales: { x: { stacked: true, grid: this.grade(), ticks: { callback: v => v + 'h' } }, y: { stacked: true, grid: { display: false }, ticks: { autoSkip: false, font: { size: 10 }, callback: function (v) { const t = this.getLabelForValue(v); return t.length > 34 ? t.slice(0, 33) + '…' : t; } } } },
+        plugins: { legend: { position: 'bottom' }, tooltip: { callbacks: { label: c => `${c.dataset.label.split(' ')[0]}: ${Math.abs(c.raw)}h · ${L[c.dataIndex].pessoas} pessoas na lotação` } } },
+        onClick: (e, els) => { if (els.length) { this.filtros.lotacao = L[els[0].index].nome; this.carregar(); } },
+        onHover: (e, els) => { e.native.target.style.cursor = els.length ? 'pointer' : 'default'; } }
+    });
+
+    // Evolução mensal
+    const ev = p.evolucao;
+    this.grafico('bh-g-evolucao', {
+      type: 'line',
+      data: { labels: ev.map(e => this.rotMes(e.mes)), datasets: [
+        { label: 'Positivo (h)', data: ev.map(e => Math.round(e.pos / 60)), borderColor: corHub('--hub-azul'), backgroundColor: corHub('--hub-azul'), borderWidth: 2, pointRadius: 5, tension: 0.2 },
+        { label: 'Negativo (h)', data: ev.map(e => Math.round(Math.abs(e.neg) / 60)), borderColor: corHub('--hub-cat-4'), backgroundColor: corHub('--hub-cat-4'), borderWidth: 2, pointRadius: 5, tension: 0.2 }]
+        .filter(d => this.filtros.tipo === 'Todos' || d.label.startsWith(this.filtros.tipo)) },
+      options: { scales: { x: { grid: { display: false } }, y: { grid: this.grade(), beginAtZero: true, ticks: { callback: v => v + 'h' } } }, interaction: { mode: 'index', intersect: false },
+        plugins: { legend: { position: 'bottom' }, tooltip: { callbacks: { footer: items => `${ev[items[0].dataIndex].pessoas} pessoas acima do limite` } } } }
+    });
+
+    // Quem mais acumula
+    const A = p.acumuladores;
+    if (!A.length) this.el('bh-g-acumuladores').parentElement.innerHTML = this.semDados('Nenhum saldo positivo nesse filtro.');
+    else this.grafico('bh-g-acumuladores', {
+      type: 'bar',
+      data: { labels: A.map(a => a.nome), datasets: [{ label: 'Horas positivas somadas', data: A.map(a => Math.round(a.somaPos / 60)), backgroundColor: A.map(a => a.recorrente ? corHub('--hub-vermelho') : corHub('--hub-azul')), borderRadius: 3 }] },
+      options: { indexAxis: 'y', scales: { x: { grid: this.grade(), ticks: { callback: v => v + 'h' } }, y: { grid: { display: false }, ticks: { autoSkip: false, font: { size: 10 }, callback: function (v) { const t = this.getLabelForValue(v); return t.length > 42 ? t.slice(0, 41) + '…' : t; } } } },
+        plugins: { legend: { display: false }, tooltip: { callbacks: { title: items => A[items[0].dataIndex].nome, label: c => [`Lotação: ${A[c.dataIndex].lotacao}`, `${c.raw}h somadas · acima do limite em ${A[c.dataIndex].acima} de ${p.mesesAte} meses${A[c.dataIndex].recorrente ? ' · recorrente' : ''}`] } } } }
+    });
+  }
+
+  // ============================================================ DADOS
+  renderDados() {
+    const p = this.p, lim = p.limiteMin / 60;
+    const dist = p.faixas.filter(f => f.qtd > 0).map(f => `<span class="badge me-1 mb-1 ${f.abaixoLimite ? 'bg-light text-muted border' : 'bg-primary'}" title="${f.abaixoLimite ? 'abaixo do limite: não entra no aviso' : ''}">${esc(f.nome)}: ${f.qtd}</span>`).join('');
+    this.el('bh-dados').innerHTML = `<div class="mb-4" id="bh-ranking-unidades"></div>` + this.card(`Todas as pessoas com saldo a vencer em ${this.rotMes(p.mesSel)}`, `
+      <div class="small mb-2"><b>Como ler:</b> saldo em horas:minutos (+ o hospital deve, − o empregado deve). <span class="badge bg-danger">recorrente</span> = acima de ${lim}h em ${p.recorrenteMeses} meses ou mais · <span class="badge bg-warning text-dark">distorção</span> = ${p.distorcaoMin / 60}h ou mais · "Saldo no mês anterior" é o saldo da pessoa em ${p.mesAnterior ? this.rotMes(p.mesAnterior) : '— (primeiro mês carregado)'} (pode ter sido negativo), com ↑ se piorou e ↓ se melhorou.</div>
+      ${this.filtros.tipo !== 'Todos' ? `<div class="alert alert-info py-1 px-2 small mb-2"><i class="bi bi-funnel me-1"></i>Mostrando só saldos <b>${this.filtros.tipo === 'Positivo' ? 'positivos' : 'negativos'}</b> (filtro "Saldo" lá em cima).</div>` : ''}
+      <div class="small mb-2">Distribuição: ${dist}</div>
+      <div id="bh-lista"></div>`,
+      `<button class="btn btn-sm btn-light" onclick="App.bancoHoras.alternarAviso(this)">${this.soAviso ? `<i class="bi bi-eye me-1"></i>Mostrar todos` : `<i class="bi bi-funnel me-1"></i>Só quem entra no aviso`}</button>`);
+    this.renderLista();
+    this.renderRankingUnidades();
+  }
+
+  // Ranking de unidades pelo somatório de horas; cada unidade abre com os colaboradores e o saldo de cada um
+  renderRankingUnidades() {
+    const p = this.p, lim = p.limiteMin / 60;
+    const pessoas = p.pessoas.filter(x => !this.soAviso || x.entra);
+    const g = {};
+    pessoas.forEach(x => { const u = g[x.lotacao] = g[x.lotacao] || { nome: x.lotacao, pos: 0, neg: 0, gente: [] }; if (x.min > 0) u.pos += x.min; else u.neg += x.min; u.gente.push(x); });
+    const unidades = Object.values(g).map(u => Object.assign(u, { total: u.pos - u.neg })).sort((a, b) => b.total - a.total);
+    unidades.forEach(u => u.gente.sort((a, b) => Math.abs(b.min) - Math.abs(a.min)));
+    const cab = '<tr><th>Unidade</th><th>Nome</th><th>Matrícula</th><th>Cargo</th><th class="text-end">Saldo</th><th class="text-end">Saldo no mês anterior</th></tr>';
+    const linhas = u => u.gente.map(x => `<tr><td>${esc(u.nome)}</td><td>${esc(x.nome)}${x.recorrente ? ' <span class="badge bg-danger">recorrente</span>' : ''}${x.distorcao ? ' <span class="badge bg-warning text-dark">distorção</span>' : ''}</td><td>${esc(x.matricula)}</td><td>${esc(x.cargo)}</td><td class="text-end fw-bold ${x.min > 0 ? 'text-primary' : 'text-danger'}">${this.hm(x.min)}</td><td class="text-end">${x.anterior === null ? '—' : this.hm(x.anterior)}</td></tr>`).join('');
+    const corpo = unidades.length ? `
+      <div class="small mb-2"><b>Como ler:</b> unidades da que soma mais horas a vencer para a que soma menos (positivas + negativas, ${this.soAviso ? `só saldos de ${lim}h ou mais` : 'todos os saldos'}). Clique na unidade para ver os colaboradores e o saldo de cada um.</div>
+      <div style="max-height: 560px; overflow:auto;"><div class="accordion accordion-flush" id="bh-acord-unidades">${unidades.map((u, i) => `
+        <div class="accordion-item border mb-1 rounded">
+          <h2 class="accordion-header"><button class="accordion-button collapsed py-2" type="button" data-bs-toggle="collapse" data-bs-target="#bh-un-${i}">
+            <div class="d-flex justify-content-between w-100 me-3 align-items-center gap-2 flex-wrap"><span><b>${i + 1}º</b> ${esc(u.nome)}</span>
+            <span class="text-nowrap small"><span class="badge bg-light text-dark border">${u.gente.length} ${u.gente.length === 1 ? 'pessoa' : 'pessoas'}</span>
+              ${u.pos ? `<span class="badge bg-primary">+${this.horas(u.pos)}</span>` : ''} ${u.neg ? `<span class="badge bg-danger">−${this.horas(u.neg)}</span>` : ''}
+              <span class="badge bg-dark">${this.horas(u.total)} no total</span></span></div>
+          </button></h2>
+          <div id="bh-un-${i}" class="accordion-collapse collapse" data-bs-parent="#bh-acord-unidades"><div class="accordion-body p-0">
+            <div class="d-flex justify-content-end p-2 bg-light border-bottom"><button class="btn btn-sm btn-outline-secondary" onclick="Exportador.copiarTabelaSimples('bh-un-tab-${i}')"><i class="bi bi-clipboard me-1"></i>Copiar</button></div>
+            <table id="bh-un-tab-${i}" class="table table-sm table-hover mb-0 small"><thead class="table-light">${cab}</thead><tbody>${linhas(u)}</tbody></table>
+          </div></div>
+        </div>`).join('')}</div></div>
+      <table id="bh-un-todas" class="d-none"><thead>${cab}</thead><tbody>${unidades.map(linhas).join('')}</tbody></table>`
+      : this.semDados('Nenhuma unidade com saldo nesse filtro.');
+    this.el('bh-ranking-unidades').innerHTML = this.card(`Ranking de unidades — somatório de horas a vencer em ${this.rotMes(p.mesSel)}`, corpo,
+      unidades.length ? `<button class="btn btn-sm btn-light" onclick="App.bancoHoras.copiarUnidades()"><i class="bi bi-clipboard me-1"></i>Copiar todas</button>` : '');
+  }
+
+  copiarUnidades() {
+    const clone = this.el('bh-un-todas').cloneNode(true);
+    clone.classList.remove('d-none'); clone.removeAttribute('id');
+    Exportador.executarCopia(clone, 'Unidades e colaboradores copiados com sucesso!');
+  }
+
+  alternarAviso(btn) { this.soAviso = !this.soAviso; this.renderDados(); }
+
+  renderLista() {
+    const p = this.p, meses = p.mesesAte;
+    const linhas = p.pessoas.filter(x => !this.soAviso || x.entra);
+    this.lista('bh-lista', 'bh-tab-pessoas', [
+      { campo: 'nome', titulo: 'Nome', formato: (v, l) => esc(v) + (l.recorrente ? ' <span class="badge bg-danger">recorrente</span>' : '') + (l.distorcao ? ' <span class="badge bg-warning text-dark">distorção</span>' : '') },
+      { campo: 'matricula', titulo: 'Matrícula' }, { campo: 'cargo', titulo: 'Cargo' }, { campo: 'lotacao', titulo: 'Lotação' },
+      { campo: 'min', titulo: 'Saldo', alinhar: 'dir', formato: v => `<b class="${v > 0 ? 'text-primary' : 'text-danger'}">${this.hm(v)}</b>` },
+      { campo: 'anterior', titulo: 'Saldo no mês anterior', alinhar: 'dir', formato: (v, l) => v === null ? '—' : `${this.hm(v)} ${Math.abs(l.min) > Math.abs(v) ? '<span class="text-danger">↑</span>' : Math.abs(l.min) < Math.abs(v) ? '<span class="text-success">↓</span>' : '='}` },
+      { campo: 'mesesAcima', titulo: `Meses acima de ${p.limiteMin / 60}h (de ${meses})`, alinhar: 'dir' },
+      { campo: 'entra', titulo: 'Entra no aviso', formato: v => v ? 'Sim' : '<span class="text-muted">não</span>' },
+      { campo: 'chefia', titulo: 'Chefia avisada', formato: v => v ? esc(v) : '<span class="text-danger">sem e-mail</span>' }
+    ], linhas, this.soAviso ? 'Ninguém acima do limite nesse filtro.' : 'Nenhum saldo nesse filtro.');
+  }
+
+  // ============================================================ PLANO DE AÇÃO — e-mails
+  renderAcoes() {
+    const p = this.p, A = p.avisos;
+    const pendentes = A.filter(a => !a.enviadoEm && a.destinatarios.length).length;
+    const semEmail = A.filter(a => !a.destinatarios.length).length;
+    const linha = (a, i) => {
+      const dest = a.destinatarios.length
+        ? a.destinatarios.map(d => `${esc(d.nome)}<div class="text-muted">${esc(d.email)}${d.origem === 'manual' ? ' · cadastrado à mão' : ''}</div>`).join('')
+        : `<div class="text-danger small mb-1">Sem e-mail de chefia${a.chefiasSemEmail.length ? ` (${esc(a.chefiasSemEmail.join(', '))} sem e-mail no CNES)` : ''}</div>
+           <div class="input-group input-group-sm"><input type="email" class="form-control" placeholder="email da chefia" id="bh-email-${i}"><button class="btn btn-outline-primary" onclick="App.bancoHoras.salvarEmail(${i})">Salvar</button></div>`;
+      const situacao = a.enviadoEm ? `<span class="badge bg-success">avisada em ${new Date(a.enviadoEm).toLocaleDateString('pt-BR')}</span>` : '<span class="badge bg-warning text-dark">pendente</span>';
+      const sei = `<button class="btn btn-sm btn-outline-secondary me-1" onclick="App.bancoHoras.minuta(${i})" title="texto para abrir processo no SEI"><i class="bi bi-file-earmark-text"></i> Minuta SEI</button>`;
+      const botoes = sei + (a.destinatarios.length
+        ? `<button class="btn btn-sm btn-outline-secondary me-1" onclick="App.bancoHoras.previa(${i})"><i class="bi bi-eye"></i> Ver e-mail</button>` + (a.enviadoEm
+          ? `<button class="btn btn-sm btn-outline-danger" onclick="App.bancoHoras.enviar(${i}, true)" title="já foi avisada; reenviar mesmo assim">Reenviar</button>`
+          : `<button class="btn btn-sm btn-primary" onclick="App.bancoHoras.enviar(${i}, false)"><i class="bi bi-send"></i> Enviar</button>`)
+        : '');
+      return `<tr><td class="fw-bold">${esc(a.lotacao)}</td><td class="small">${dest}</td><td class="text-end">${a.pessoas}</td><td class="text-end text-primary">${this.horas(a.pos)}</td><td class="text-end text-danger">${this.horas(a.neg)}</td><td>${situacao}</td><td class="text-nowrap">${botoes}</td></tr>`;
+    };
+    this.el('bh-acoes').innerHTML = `
+      <div class="card shadow-sm rounded-3"><div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <h6 class="mb-0"><i class="bi bi-envelope me-1"></i>Avisar as chefias — vencimento ${this.data(p.vencimento)}</h6>
+        <button class="btn btn-sm btn-light" ${pendentes ? '' : 'disabled'} onclick="App.bancoHoras.enviarTodos()"><i class="bi bi-send-check me-1"></i>Enviar todos os pendentes (${pendentes})</button></div>
+        <div class="card-body">
+          ${p.emailsChefiaCarregados ? '' : '<div class="alert alert-warning small py-2"><i class="bi bi-exclamation-triangle me-1"></i><b>Os e-mails das chefias ainda não foram carregados do CNES.</b> Clique em <b>Sincronizar Pastas</b>: o Quadro Geral é reimportado automaticamente com o e-mail institucional (coluna BI) e as chefias aparecem aqui.</div>'}
+          <div class="small mb-2"><b>O que fazer:</b> envie até <b>${this.data(p.prazoAviso)}</b> (${p.antecedencia} dias antes do vencimento), para a chefia ajustar a escala. Cada e-mail lista só a equipe da lotação com saldo de ${p.limiteMin / 60}h ou mais. O e-mail leva os saldos positivos e negativos da lotação (os filtros Saldo e Cargo não se aplicam aqui). Confira a prévia antes de enviar.${semEmail ? ` <b class="text-danger">${semEmail} lotação(ões) sem e-mail de chefia</b> — cadastre abaixo.` : ''}</div>
+          <div style="max-height: 620px; overflow:auto;"><table class="table table-sm table-hover align-middle mb-0" id="bh-tab-acoes">
+            <thead class="table-light" style="position: sticky; top: 0;"><tr><th>Lotação</th><th>Chefia (destinatário)</th><th class="text-end">Pessoas</th><th class="text-end">Horas +</th><th class="text-end">Horas −</th><th>Situação</th><th></th></tr></thead>
+            <tbody>${A.map(linha).join('') || '<tr><td colspan="7" class="text-center text-muted">Nenhuma lotação com saldo acima do limite.</td></tr>'}</tbody>
+          </table></div>
+        </div></div>`;
+  }
+
+  // ============================================================ PLANO DE AUDITORIA (D69): reunião, SEI, observação, feito — por lotação e mês
+  carregarAuditoria() {
+    const p = this.p;
+    this.el('bh-auditoria').innerHTML = this.carregando('Carregando...');
+    google.script.run.withSuccessHandler(salvas => { if (this.p !== p) return; this.salvasAud = salvas; this.renderAuditoria(); })
+      .withFailureHandler(e => this.el('bh-auditoria').innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`).getAuditoriaBancoHoras(p.mesSel);
+  }
+  renderAuditoria() {
+    const p = this.p, A = p.avisos, s0 = this.salvasAud || {};
+    let comSei = 0, feitas = 0, avisadas = 0;
+    const linhas = A.map(a => {
+      const s = s0[a.lotacao] || {}; if (s.processoSEI) comSei++; if (s.concluido) feitas++; if (a.enviadoEm) avisadas++;
+      const dt = a.enviadoEm ? new Date(a.enviadoEm).toLocaleDateString('pt-BR') : '';
+      return `<tr data-lotacao="${esc(a.lotacao)}">
+        <td class="fw-bold">${esc(a.lotacao)}</td><td class="text-end">${a.pessoas}</td><td class="text-end text-primary">${this.horas(a.pos)}</td><td class="text-end text-danger">${this.horas(a.neg)}</td>
+        <td class="small" data-texto="${dt ? 'enviado em ' + dt : 'pendente'}">${dt ? '<span class="text-success">' + dt + '</span>' : '<span class="text-muted">pendente</span>'}</td>
+        <td><input type="date" class="form-control form-control-sm bh-aud" data-campo="dataReuniao" value="${esc(s.dataReuniao || '')}"></td>
+        <td><input type="text" class="form-control form-control-sm bh-aud" data-campo="processoSEI" placeholder="23106.000.../2026-11" value="${esc(s.processoSEI || '')}"></td>
+        <td><input type="text" class="form-control form-control-sm bh-aud" data-campo="observacao" placeholder="Tratativas..." value="${esc(s.observacao || '')}"></td>
+        <td class="text-center"><input class="form-check-input bh-aud" data-campo="concluido" type="checkbox" style="transform: scale(1.3);" ${s.concluido ? 'checked' : ''}></td></tr>`;
+    }).join('');
+    this.el('bh-auditoria').innerHTML = `
+      <div class="card shadow-sm rounded-3"><div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <h6 class="mb-0">Reuniões e processos por lotação — vencimento ${this.data(p.vencimento)}</h6>
+        <div class="d-flex align-items-center gap-2"><small class="text-white-50" id="bh-aud-status">salvo automaticamente</small>
+          <button class="btn btn-sm btn-light" onclick="Exportador.copiarTabelaComInputs('bh-tab-auditoria')"><i class="bi bi-clipboard me-1"></i>Copiar para Word</button></div></div>
+        <div class="card-body">
+          <div class="d-flex flex-wrap gap-3 mb-2 small"><span><b>${avisadas}</b> de ${A.length} lotações avisadas</span><span><b>${comSei}</b> com processo SEI</span><span><b>${feitas}</b> concluídas</span></div>
+          <div class="small mb-2"><b>O que fazer:</b> depois do aviso (Plano Auto), registre a reunião com a chefia, o processo SEI (a minuta está no Plano Auto) e as providências até o vencimento; marque <b>Feito</b> quando a lotação compensar ou repor as horas.</div>
+          <div style="max-height: 620px; overflow:auto;"><table id="bh-tab-auditoria" class="table table-hover table-bordered mb-0 align-middle small">
+            <thead class="table-light" style="position: sticky; top: 0;"><tr><th>Lotação</th><th class="text-end">Pessoas</th><th class="text-end">Horas +</th><th class="text-end">Horas −</th><th style="width: 100px;">Aviso</th><th style="width: 140px;">Data da reunião</th><th style="width: 180px;">Processo SEI</th><th>Observações</th><th class="text-center" style="width: 55px;">Feito</th></tr></thead>
+            <tbody>${linhas || '<tr><td colspan="9" class="text-center text-muted">Nenhuma lotação com saldo acima do limite.</td></tr>'}</tbody>
+          </table></div>
+        </div></div>`;
+    this.el('bh-tab-auditoria').addEventListener('change', e => { if (!e.target.classList.contains('bh-aud')) return;
+      const tr = e.target.closest('tr'), item = { periodo: p.mesSel, lotacao: tr.dataset.lotacao };
+      tr.querySelectorAll('.bh-aud').forEach(c => item[c.dataset.campo] = c.type === 'checkbox' ? c.checked : c.value);
+      const st = this.el('bh-aud-status'); if (st) st.innerText = 'salvando...';
+      google.script.run.withSuccessHandler(() => { (this.salvasAud = this.salvasAud || {})[item.lotacao] = item; if (st) st.innerText = 'salvo às ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); })
+        .withFailureHandler(err => { if (st) st.innerText = 'erro ao salvar'; alert('Não foi possível salvar: ' + err.message); }).salvarAuditoriaBancoHoras(item);
+    });
+  }
+
+  modal(titulo, corpo, rodape) {
+    this.el('bh-modal-titulo').innerHTML = titulo; this.el('bh-modal-corpo').innerHTML = corpo; this.el('bh-modal-rodape').innerHTML = rodape || '';
+    bootstrap.Modal.getOrCreateInstance(this.el('bh-modal')).show();
+  }
+
+  previa(i) {
+    const a = this.p.avisos[i];
+    this.modal('Prévia do e-mail', this.carregando('Montando e-mail...'));
+    google.script.run
+      .withSuccessHandler(e => {
+        // o HTML vem do servidor com todo dado da planilha já escapado
+        this.el('bh-modal-corpo').innerHTML = `<div class="small mb-2"><b>De:</b> ${esc(e.de)}${e.responderPara ? ` · <b>Responder para:</b> ${esc(e.responderPara)}` : ''}<br><b>Para:</b> ${esc(e.para)}<br><b>Assunto:</b> ${esc(e.assunto)}</div><div class="border rounded p-2">${e.html}</div>
+          <div class="small text-muted mt-2">O texto vem do modelo editável em <b>Comunicações › Modelos de texto</b>.</div>`;
+        this.el('bh-modal-rodape').innerHTML = `<button class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Fechar</button>` +
+          (a.enviadoEm ? '' : `<button class="btn btn-primary btn-sm" onclick="App.bancoHoras.enviar(${i}, false)"><i class="bi bi-send"></i> Enviar este e-mail</button>`);
+      })
+      .withFailureHandler(err => this.el('bh-modal-corpo').innerHTML = `<div class="alert alert-danger">Erro: ${esc(err.message)}</div>`)
+      .previaEmailBancoHoras(this.p.mesSel, a.lotacao);
+  }
+
+  minuta(i) {
+    const a = this.p.avisos[i];
+    this.modal('Minuta SEI', this.carregando('Montando minuta...'));
+    google.script.run
+      .withSuccessHandler(m => {
+        this.el('bh-modal-corpo').innerHTML = `<div class="small mb-2"><b>Assunto:</b> ${esc(m.assunto)}</div>
+          <textarea class="form-control font-monospace small" id="bh-minuta-texto" rows="16" readonly>${esc(m.texto)}</textarea>
+          <div class="small text-muted mt-2">O texto vem do modelo editável em <b>Comunicações › Modelos de texto</b> (Minuta SEI — compensação de banco de horas).</div>`;
+        this.el('bh-modal-rodape').innerHTML = `<button class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Fechar</button><button class="btn btn-primary btn-sm" onclick="App.bancoHoras.copiarMinuta(this)"><i class="bi bi-clipboard me-1"></i>Copiar minuta</button>`;
+      })
+      .withFailureHandler(e => this.el('bh-modal-corpo').innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`)
+      .minutaSeiBancoHoras(this.p.mesSel, a.lotacao);
+  }
+
+  copiarMinuta(btn) {
+    const t = this.el('bh-minuta-texto');
+    const ok = () => { btn.innerHTML = '<i class="bi bi-check2 me-1"></i>Copiada'; };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t.value).then(ok, () => { t.select(); document.execCommand('copy'); ok(); });
+    else { t.select(); document.execCommand('copy'); ok(); }
+  }
+
+  enviar(i, reenviar) {
+    const a = this.p.avisos[i];
+    const para = a.destinatarios.map(d => d.email).join(', ');
+    if (!confirm(`${reenviar ? 'REENVIAR' : 'Enviar'} o aviso de ${a.pessoas} pessoa(s) da ${a.lotacao} para:\n${para}?`)) return;
+    const m = bootstrap.Modal.getInstance(this.el('bh-modal')); if (m) m.hide();
+    google.script.run
+      .withSuccessHandler(r => { a.enviadoEm = r.enviadoEm; this.p.kpis.lotacoesPendentes = this.p.avisos.filter(x => !x.enviadoEm).length; this.preencherFiltros(); this.renderAcoes(); this.renderAuditoria(); })
+      .withFailureHandler(e => alert('Não foi enviado: ' + e.message))
+      .enviarEmailBancoHoras(this.p.mesSel, a.lotacao, !!reenviar);
+  }
+
+  enviarTodos() {
+    const fila = this.p.avisos.map((a, i) => ({ a, i })).filter(x => !x.a.enviadoEm && x.a.destinatarios.length);
+    if (!fila.length || !confirm(`Enviar ${fila.length} e-mail(s) às chefias, um por lotação?\nVencimento: ${this.data(this.p.vencimento)}.`)) return;
+    let feitos = 0, erros = [];
+    const proximo = () => {
+      if (!fila.length) { this.p.kpis.lotacoesPendentes = this.p.avisos.filter(x => !x.enviadoEm).length; this.preencherFiltros(); this.renderAcoes(); this.renderAuditoria(); alert(`${feitos} e-mail(s) enviados.` + (erros.length ? `\nNão enviados:\n${erros.join('\n')}` : '')); return; }
+      const { a } = fila.shift();
+      this.el('bh-acoes').querySelector('.card-header button').innerText = `Enviando... (${feitos + erros.length + 1})`;
+      google.script.run
+        .withSuccessHandler(r => { a.enviadoEm = r.enviadoEm; feitos++; proximo(); })
+        .withFailureHandler(e => { erros.push(`${a.lotacao}: ${e.message}`); proximo(); })
+        .enviarEmailBancoHoras(this.p.mesSel, a.lotacao, false);
+    };
+    proximo();
+  }
+
+  salvarEmail(i) {
+    const a = this.p.avisos[i], email = this.el('bh-email-' + i).value.trim();
+    if (!email) return;
+    google.script.run
+      .withSuccessHandler(() => this.carregar())
+      .withFailureHandler(e => alert('Não foi salvo: ' + e.message))
+      .salvarEmailChefia(a.lotacao, 'Chefia', email);
+  }
+}
+</script>

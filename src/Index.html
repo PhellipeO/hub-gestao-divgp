@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <base target="_top">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <?!= include('HUB_Estilo'); ?>
+  <script>const HUB_CHAVE_LINK = '<?= chaveLink ?>';</script>
+
+</head>
+
+<body>
+  <!-- Entrada (link pessoal) — HUB_Acesso_Tela. O app só aparece depois de uma sessão válida. -->
+  <div id="hub-login" class="d-none"></div>
+  <div id="hub-app" class="d-none">
+  <!-- Navbar: áreas (DIVGP · UAP · UDP · USOST). Os submenus de cada área ficam na barra lateral. -->
+  <nav class="navbar navbar-expand-lg navbar-dark navbar-hub">
+    <div class="container-fluid">
+      <a class="navbar-brand fw-bold" href="javascript:void(0)" onclick="App.abrirArea(App.areasVisiveis()[0].sigla)">Gestão DIVGP</a>
+      <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#hub-menu" aria-controls="hub-menu" aria-expanded="false" aria-label="Abrir menu">
+        <span class="navbar-toggler-icon"></span>
+      </button>
+      <div class="collapse navbar-collapse" id="hub-menu">
+        <ul class="navbar-nav me-auto" id="hub-areas"><!-- preenchido por AppController a partir de HUB_AREAS --></ul>
+        <div class="d-flex align-items-center gap-3 py-2 py-lg-0">
+          <div class="bg-white px-2 py-1 rounded d-flex align-items-center">
+            <img src="https://drive.google.com/thumbnail?id=ID_DA_IMAGEM_DO_LOGO&sz=w500" alt="Logo HUB" height="35">
+          </div>
+          <span id="hub-usuario" class="d-flex align-items-center"></span>
+          <button id="btnAtualizarGeral" class="btn btn-outline-light btn-sm d-none" onclick="App.sincronizarHUB()">
+            <span id="spinnerSincronizar" class="spinner-border spinner-border-sm d-none"></span>
+            🔄 Sincronizar Pastas
+          </button>
+        </div>
+      </div>
+    </div>
+  </nav>
+
+  <div class="container-fluid px-0">
+    <div class="row g-0">
+      <!-- BARRA LATERAL: submenus da área -->
+      <aside class="col-md-3 col-xl-2 hub-sidebar">
+        <div class="p-3">
+          <div class="small text-uppercase fw-bold text-muted mb-1" id="hub-area-sigla"></div>
+          <div class="fw-bold mb-3 hub-area-nome" id="hub-area-nome"></div>
+          <nav class="nav flex-column" id="hub-submenus"><!-- preenchido por AppController --></nav>
+        </div>
+      </aside>
+
+      <!-- CONTEÚDO -->
+      <main class="col-md-9 col-xl-10 p-3 p-lg-4">
+        <h3 class="mb-3 hub-titulo-pagina" id="hub-titulo"></h3>
+
+        <!-- DIVGP › Quadro Geral -->
+        <div id="divgp-Quadro-Geral" class="sub-page-content d-none"><div id="quadrogeral-conteudo"></div></div>
+        <!-- DIVGP › Registros Manuais -->
+        <div id="divgp-Vinculos" class="sub-page-content d-none"><div id="divgp-vinculos-conteudo"></div></div>
+        <div id="divgp-Registros-Manuais" class="sub-page-content d-none"><div id="dashboard-conteudo"></div></div>
+        <!-- DIVGP › Auditoria de Alocação (Lotacionograma) -->
+        <!-- DIVGP › Voluntários (em construção) -->
+        <div id="divgp-Voluntarios" class="sub-page-content d-none">
+          <div class="alert alert-light border"><i class="bi bi-cone-striped me-1 text-warning"></i><b>Em construção.</b> O relatório de voluntários será montado aqui. Os arquivos ficarão na pasta <b>Voluntários</b> do Drive.</div>
+        </div>
+        <div id="divgp-Analytics" class="sub-page-content d-none"><div id="analytics-conteudo"></div></div>
+        <!-- USOST › Afastamentos -->
+        <div id="usost-Afastamentos" class="sub-page-content d-none"><div id="usost-afastamentos-conteudo"></div></div>
+        <!-- UAP › Banco de Horas a Expirar -->
+        <div id="uap-BancoHoras" class="sub-page-content d-none"><div id="uap-banco-horas-conteudo"></div></div>
+        <!-- Central de Comunicações -->
+        <div id="org-Arvore" class="sub-page-content d-none"><div id="org-arvore-conteudo"></div></div>
+        <div id="org-Lista" class="sub-page-content d-none"><div id="org-lista-conteudo"></div></div>
+        <div id="org-Pendencias" class="sub-page-content d-none"><div id="org-pend-conteudo"></div></div>
+        <div id="org-Usuarios" class="sub-page-content d-none"><div id="org-usuarios-conteudo"></div></div>
+        <div id="com-Modelos" class="sub-page-content d-none"><div id="com-modelos-conteudo"></div></div>
+        <div id="com-Envios" class="sub-page-content d-none"><div id="com-envios-conteudo"></div></div>
+        <div id="com-Chefias" class="sub-page-content d-none"><div id="com-chefias-conteudo"></div></div>
+        <div id="com-Config" class="sub-page-content d-none"><div id="com-config-conteudo"></div></div>
+        <div id="hub-Normas" class="sub-page-content d-none"><div id="hub-normas-conteudo"></div></div>
+        <!-- Área sem relatórios ainda -->
+        <div id="hub-vazio" class="sub-page-content d-none">
+          <div class="alert alert-light border"><i class="bi bi-hourglass-split me-1"></i>Esta área ainda não tem relatórios. Os próximos serão adicionados aqui.</div>
+        </div>
+      </main>
+    </div>
+  </div>
+  </div><!-- /hub-app -->
+
+  <!-- TELAS: as classes dos relatórios vêm ANTES de HUB_Navegacao (que cria o App e instancia Quadro e Registros na carga);
+       Auditoria, USOST e UAP são criadas sob demanda, então podem vir depois. -->
+  <?!= include('HUB_PecasDeTela'); ?>
+  <?!= include('HUB_Comunicacoes_Tela'); ?>
+  <?!= include('DIVGP_QuadroGeral_Tela'); ?>
+  <?!= include('DIVGP_RegistrosManuais_Tela'); ?>
+  <?!= include('DIVGP_MetaAoc_Tela'); ?>
+  <?!= include('UAP_BancoHoras_Tela'); ?>
+  <?!= include('HUB_Organograma_Tela'); ?>
+  <?!= include('HUB_Normas_Tela'); ?>
+  <?!= include('HUB_Acesso_Tela'); ?>
+  <?!= include('HUB_Navegacao'); ?>
+  <?!= include('DIVGP_AuditoriaAlocacao_Tela'); ?>
+  <?!= include('USOST_Afastamentos_Tela'); ?>
+</body>
+
+</html>

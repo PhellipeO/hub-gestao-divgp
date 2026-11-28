@@ -1,0 +1,348 @@
+<!--
+  ============================================================================
+  USOST › Afastamentos — TELA (roda no navegador)
+  ============================================================================
+  ModuloAfastamentos → #usost-afastamentos-conteudo. Painel · Dados · Plano de Ação. Painel com os 6 números e 8 gráficos do original da USOST (exceção ao padrão, a pedido do usuário em 13/10).
+  Recebe registros ANONIMIZADOS (sem nome; CID só por capítulo e só para autorizados) e calcula tudo aqui,
+  para os filtros responderem na hora. Regras herdadas do painel original da USOST: dias contados só até hoje
+  (afastamento em curso não conta o futuro) e recortados ao período filtrado; o registro entra pela data de início.
+  Servidor: USOST_Afastamentos_Servidor.gs. Mapa completo do projeto: ARQUITETURA.md
+-->
+<script>
+const AF_COR_TIPO = { 'Atestado médico': '--hub-cat-1', 'Auxílio-doença (INSS)': '--hub-cat-4', 'Atestado odontológico': '--hub-cat-2', 'Acidente de trabalho': '--hub-cat-3', 'Outros': '--hub-cat-outros' };
+const AF_DIA = 86400000;
+
+class ModuloAfastamentos extends PainelBase {
+  constructor() {
+    super();
+    this.container = document.getElementById('usost-afastamentos-conteudo');
+    this.raw = [];
+    this.autorizado = false;
+    this.f = { preset: '12m', de: '', ate: '', lotacao: '', tipo: '', cargo: '', sexo: '' };
+    this.montado = false;
+    const h = new Date(); this.hoje = new Date(Date.UTC(h.getFullYear(), h.getMonth(), h.getDate()));
+  }
+
+  // ---------------------------------------------------------------- utilidades de data
+  pd(s) { if (!s) return null; const p = s.split('-'); return new Date(Date.UTC(+p[0], +p[1] - 1, +p[2])); }
+  iso(d) { return d.toISOString().slice(0, 10); }
+  periodo() { return { de: this.f.de ? this.pd(this.f.de) : null, ate: this.f.ate ? this.pd(this.f.ate) : this.hoje }; }
+  // Dias do afastamento dentro do período (e só até hoje)
+  diasNoPeriodo(r, ini, fim) {
+    const p = this.periodo();
+    let a = r.ini, b = r.fim < this.hoje ? r.fim : this.hoje;
+    if (b > p.ate) b = p.ate; if (p.de && a < p.de) a = p.de;
+    if (ini && a < ini) a = ini; if (fim && b > fim) b = fim;
+    const n = Math.round((b - a) / AF_DIA) + 1; return n > 0 ? n : 0;
+  }
+
+  aplicarPreset(v) {
+    const h = this.hoje; let d = null;
+    if (v === '6m') { d = new Date(h); d.setUTCMonth(d.getUTCMonth() - 6); }
+    else if (v === '12m') { d = new Date(h); d.setUTCFullYear(d.getUTCFullYear() - 1); }
+    else if (v === 'ano') d = new Date(Date.UTC(h.getUTCFullYear(), 0, 1));
+    if (v !== 'custom') { this.f.de = d ? this.iso(d) : ''; this.f.ate = v === 'tudo' ? '' : this.iso(h); }
+    this.f.preset = v;
+  }
+
+  // ---------------------------------------------------------------- esqueleto
+  montar() {
+    this.container.innerHTML = `
+      <div class="small text-muted mb-2" id="af-info"></div>
+      <div class="row g-2 mb-3 p-3 bg-white shadow-sm rounded-3 border mx-0">
+        <div class="col-md-2"><label class="form-label fw-bold small text-muted mb-1">Período</label><select id="afPreset" class="form-select form-select-sm">
+          <option value="6m">Últimos 6 meses</option><option value="12m">Últimos 12 meses</option><option value="ano">Ano atual</option><option value="tudo">Tudo desde ${''}</option><option value="custom">Personalizado</option></select></div>
+        <div class="col-md-2"><label class="form-label fw-bold small text-muted mb-1">De</label><input type="date" id="afDe" class="form-control form-control-sm"></div>
+        <div class="col-md-2"><label class="form-label fw-bold small text-muted mb-1">Até</label><input type="date" id="afAte" class="form-control form-control-sm"></div>
+        <div class="col-md-3"><label class="form-label fw-bold small text-muted mb-1">Lotação</label><select id="afLot" class="form-select form-select-sm"></select></div>
+        <div class="col-md-3"><label class="form-label fw-bold small text-muted mb-1">Tipo de afastamento</label><select id="afTipo" class="form-select form-select-sm"></select></div>
+        <div class="col-md-3"><label class="form-label fw-bold small text-muted mb-1">Cargo</label><select id="afCargo" class="form-select form-select-sm"></select></div>
+        <div class="col-md-2"><label class="form-label fw-bold small text-muted mb-1">Sexo</label><select id="afSexo" class="form-select form-select-sm"></select></div>
+        <div class="col-md-2 d-flex align-items-end"><button class="btn btn-sm btn-outline-secondary w-100" onclick="App.afastamentos.limpar()"><i class="bi bi-x-circle me-1"></i>Limpar filtros</button></div>
+        <div class="col-md-2 d-flex align-items-end"><button class="btn btn-sm btn-outline-primary w-100" onclick="App.afastamentos.carregar(true)"><i class="bi bi-arrow-clockwise me-1"></i>Atualizar dados</button></div>
+      </div>
+      <ul class="nav nav-tabs mb-3" role="tablist">
+        <li class="nav-item"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#af-painel" type="button"><i class="bi bi-bar-chart-fill me-1"></i>Painel</button></li>
+        <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#af-dados" type="button"><i class="bi bi-table me-1"></i>Dados</button></li>
+        <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#af-acoes" type="button"><i class="bi bi-check2-square me-1"></i>Plano de Ação</button></li>
+      </ul>
+      <div class="tab-content pb-5">
+        <div class="tab-pane fade show active" id="af-painel"></div>
+        <div class="tab-pane fade" id="af-dados"></div>
+        <div class="tab-pane fade" id="af-acoes"></div>
+      </div>`;
+    this.el('afPreset').addEventListener('change', e => { this.aplicarPreset(e.target.value); this.el('afDe').value = this.f.de; this.el('afAte').value = this.f.ate; this.render(); });
+    this.el('afDe').addEventListener('change', e => { this.f.de = e.target.value; this.f.preset = 'custom'; this.el('afPreset').value = 'custom'; this.render(); });
+    this.el('afAte').addEventListener('change', e => { this.f.ate = e.target.value; this.f.preset = 'custom'; this.el('afPreset').value = 'custom'; this.render(); });
+    [['afLot', 'lotacao'], ['afTipo', 'tipo'], ['afCargo', 'cargo'], ['afSexo', 'sexo']].forEach(([id, c]) => this.el(id).addEventListener('change', e => { this.f[c] = e.target.value; this.render(); }));
+    this.montado = true;
+  }
+
+  load() { if (!this.montado) this.montar(); this.carregar(false); }
+
+  carregar(forcar) {
+    ['af-painel', 'af-dados', 'af-acoes'].forEach(id => this.el(id).innerHTML = this.carregando('Lendo a planilha da USOST...'));
+    google.script.run
+      .withSuccessHandler(res => {
+        this.autorizado = res.autorizado; this.anoInicial = res.anoInicial;
+        this.raw = res.rows.map(r => { const ini = this.pd(r[6]); return { lot: r[0], pessoa: r[1], cargo: r[2], sexo: r[3], idade: r[4], tipo: r[5], ini, fim: this.pd(r[7]) || ini, dias: r[8], cap: r[9] }; }).filter(x => x.ini);
+        this.el('afPreset').querySelector('[value="tudo"]').innerText = `Tudo desde ${this.anoInicial}`;
+        this.el('af-info').innerHTML = `Dados da planilha da USOST (cópia sem nomes na aba Afastamentos-Geral), atualizados em ${esc(res.atualizado)} · ${this.n(this.raw.length)} registros desde ${this.anoInicial} · ` +
+          (this.autorizado ? '<span class="badge bg-success">perfil autorizado: capítulo do CID visível · sem nomes</span>' : '<span class="badge bg-secondary">perfil gestão: sem nomes e sem CID</span>');
+        if (!this.f.de && !this.f.ate) { this.aplicarPreset(this.f.preset); }
+        this.el('afPreset').value = this.f.preset; this.el('afDe').value = this.f.de; this.el('afAte').value = this.f.ate;
+        this.render();
+      })
+      .withFailureHandler(e => this.el('af-painel').innerHTML = `<div class="alert alert-danger">Não foi possível ler a planilha da USOST: ${esc(e.message)}<br><small>Confira se a conta dona do HUB tem acesso a ela.</small></div>`)
+      .getAfastamentosUSOST(forcar === true);
+  }
+
+  limpar() { this.f = { preset: '12m', de: '', ate: '', lotacao: '', tipo: '', cargo: '', sexo: '' }; this.aplicarPreset('12m'); this.el('afPreset').value = '12m'; this.el('afDe').value = this.f.de; this.el('afAte').value = this.f.ate; this.render(); }
+
+  filtrados(ignorar) {
+    const p = this.periodo(), f = this.f;
+    // Como no painel original da USOST: o registro entra pelo período da DATA DE INÍCIO; os dias são recortados ao período
+    return this.raw.filter(r => !(p.de && r.ini < p.de) && !(r.ini > p.ate) &&
+      (ignorar === 'lotacao' || !f.lotacao || r.lot === f.lotacao) && (ignorar === 'tipo' || !f.tipo || r.tipo === f.tipo) &&
+      (ignorar === 'cargo' || !f.cargo || r.cargo === f.cargo) && (!f.sexo || r.sexo === f.sexo));
+  }
+
+  preencherFiltros() {
+    const unicos = c => Array.from(new Set(this.raw.map(r => r[c]))).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    const pop = (id, vals, rot, atual) => { const s = this.el(id); s.innerHTML = `<option value="">${rot}</option>` + vals.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join(''); s.value = atual || ''; };
+    pop('afLot', unicos('lot'), 'Todas as lotações', this.f.lotacao); pop('afTipo', unicos('tipo'), 'Todos os tipos', this.f.tipo);
+    pop('afCargo', unicos('cargo'), 'Todos os cargos', this.f.cargo); pop('afSexo', unicos('sexo'), 'Todos', this.f.sexo);
+  }
+
+  filtrar(campo, valor) { this.f[campo] = valor; this.render(); }
+
+  render() {
+    this.preencherFiltros();
+    this.destruirGraficos();
+    const rows = this.filtrados();
+    rows.forEach(r => r.d = this.diasNoPeriodo(r));
+    this.renderPainel(rows); this.renderDados(rows); this.renderAcoes(rows);
+  }
+
+  // ============================================================ PAINEL
+  renderPainel(rows) {
+    const alvo = this.el('af-painel');
+    if (!rows.length) { alvo.innerHTML = this.semDados('Nenhum afastamento no período e filtros escolhidos.'); return; }
+    const dias = rows.reduce((a, r) => a + r.d, 0), pessoas = new Set(rows.map(r => r.pessoa)).size, curtos = rows.filter(r => r.dias <= 3).length;
+    const um = v => v.toLocaleString('pt-BR', { maximumFractionDigits: 1 });
+    const p = this.periodo(), periodoTxt = `${p.de ? p.de.toLocaleDateString('pt-BR', { timeZone: 'UTC' }) : 'início'} a ${p.ate.toLocaleDateString('pt-BR', { timeZone: 'UTC' })}`;
+    alvo.innerHTML = `
+      <div class="small text-muted mb-2">Período: <b>${periodoTxt}</b> · dias contados só até hoje (afastamento em curso não conta o futuro).</div>
+      <div class="row g-3 mb-3">
+        ${[this.kpi('Registros de afastamento', this.n(rows.length), 'atestados, licenças e afastamentos iniciados no período'),
+          this.kpi('Dias de afastamento', this.n(dias), 'dias corridos no período (só até hoje)'),
+          this.kpi('Servidores afastados', this.n(pessoas), 'pessoas distintas'),
+          this.kpi('Média de dias por registro', um(dias / rows.length), 'duração média de cada afastamento'),
+          this.kpi('Registros por servidor', um(rows.length / pessoas), 'quantas vezes, em média, cada pessoa se afastou'),
+          this.kpi('Afastamentos curtos', um(100 * curtos / rows.length) + '%', 'de até 3 dias — o tipo que mais desorganiza a escala')
+        ].map(k => k.replace('col-6 col-lg-3', 'col-6 col-md-4 col-xl-2')).join('')}
+      </div>
+      <div class="row g-3 mb-3">
+        ${this.pergunta('Como evoluiu?', 'Dias de afastamento por mês (barras). Passe o mouse para ver também o número de registros.', this.canvas('af-g-mes', 300), 'col-lg-8')}
+        ${this.pergunta('Por quê?', 'Registros por tipo de afastamento. Clique numa fatia para filtrar.', this.canvas('af-g-tipo', 300), 'col-lg-4')}
+      </div>
+      <div class="row g-3 mb-3">
+        ${this.pergunta('Onde?', 'Lotações com mais dias de afastamento (10 primeiras). Clique numa barra para filtrar.', this.canvas('af-g-lot', 360), 'col-lg-6')}
+        ${this.pergunta('Em quais cargos?', 'Cargos com mais dias de afastamento (10 primeiros). Clique numa barra para filtrar.', this.canvas('af-g-cargo', 360), 'col-lg-6')}
+      </div>
+      <div class="row g-3 mb-3">
+        ${this.pergunta('Quanto duram?', 'Registros por faixa de duração do afastamento.', this.canvas('af-g-dur', 260), this.autorizado ? 'col-lg-4' : 'col-lg-6')}
+        ${this.pergunta('Quem se afasta?', 'Registros por faixa etária, separados por sexo.', this.canvas('af-g-idade', 260), this.autorizado ? 'col-lg-4' : 'col-lg-6')}
+        ${this.autorizado ? this.pergunta('Por quais doenças?', 'Registros por capítulo do CID-10 (8 maiores). Visível só para perfil autorizado.', this.canvas('af-g-cid', 260), 'col-lg-4') : ''}
+      </div>
+      <div class="row g-3">
+        ${this.pergunta('Quem se afasta repetidamente?', 'Quantos servidores tiveram 1, 2–3, 4–6… afastamentos no período. Sem identificação individual.', this.canvas('af-g-freq', 240), 'col-12')}
+      </div>`;
+
+    // Evolução mensal: dias por mês (registros no tooltip — sem eixo duplo)
+    const ms = []; const p2 = this.periodo();
+    const inicio = p2.de || rows.reduce((a, r) => r.ini < a ? r.ini : a, rows[0].ini);
+    let y = inicio.getUTCFullYear(), m = inicio.getUTCMonth();
+    while (y < p2.ate.getUTCFullYear() || (y === p2.ate.getUTCFullYear() && m <= p2.ate.getUTCMonth())) { ms.push([y, m]); m++; if (m > 11) { m = 0; y++; } }
+    const diasMes = ms.map(([yy, mm]) => rows.reduce((a, r) => a + this.diasNoPeriodo(r, new Date(Date.UTC(yy, mm, 1)), new Date(Date.UTC(yy, mm + 1, 0))), 0));
+    const regMes = ms.map(([yy, mm]) => rows.filter(r => r.ini.getUTCFullYear() === yy && r.ini.getUTCMonth() === mm).length);
+    const rot = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+    this.grafico('af-g-mes', {
+      type: 'bar',
+      data: { labels: ms.map(([yy, mm]) => rot.at(mm) + '/' + String(yy).slice(2)), datasets: [
+        { type: 'line', label: 'Registros iniciados', data: regMes, borderColor: corHub('--hub-verde'), backgroundColor: corHub('--hub-verde'), tension: 0.25, pointRadius: 3, yAxisID: 'y1', order: 1 },
+        { label: 'Dias de afastamento', data: diasMes, backgroundColor: corHub('--hub-azul', 0.85), borderRadius: 3, yAxisID: 'y', order: 2 }] },
+      options: { scales: { x: { grid: { display: false } }, y: { grid: this.grade(), beginAtZero: true, ticks: { precision: 0 }, title: { display: true, text: 'Dias' } },
+          y1: { position: 'right', grid: { display: false }, beginAtZero: true, ticks: { precision: 0 }, title: { display: true, text: 'Registros' } } },
+        plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } } } }
+    });
+
+    // Tipo (rosca, ≤ 5 fatias)
+    const porTipo = {}; this.filtrados('tipo').forEach(r => porTipo[r.tipo] = (porTipo[r.tipo] || 0) + 1);
+    const tipos = Object.keys(porTipo).sort((a, b) => porTipo[b] - porTipo[a]);
+    this.grafico('af-g-tipo', {
+      type: 'doughnut',
+      data: { labels: tipos, datasets: [{ data: tipos.map(t => porTipo[t]), backgroundColor: tipos.map(t => corHub(AF_COR_TIPO[t] || '--hub-cat-outros')), borderColor: '#fff', borderWidth: 2 }] },
+      options: { cutout: '58%', plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } } },
+        onClick: (e, els) => { if (els.length) this.filtrar('tipo', tipos[els[0].index]); } }
+    });
+
+    // Onde: lotações por dias
+    const porLot = {}; this.filtrados('lotacao').forEach(r => porLot[r.lot] = (porLot[r.lot] || 0) + this.diasNoPeriodo(r));
+    this.barras('af-g-lot', Object.keys(porLot).map(k => ({ nome: k, total: porLot[k] })).sort((a, b) => b.total - a.total), { max: 10, rotulo: 'Dias', aoClicar: nome => this.filtrar('lotacao', nome) });
+
+    // Cargos por dias
+    const porCargo = {}; this.filtrados('cargo').forEach(r => porCargo[r.cargo] = (porCargo[r.cargo] || 0) + this.diasNoPeriodo(r));
+    this.barras('af-g-cargo', Object.keys(porCargo).map(k => ({ nome: k, total: porCargo[k] })).sort((a, b) => b.total - a.total), { max: 10, rotulo: 'Dias', cor: '--hub-cat-3', aoClicar: nome => this.filtrar('cargo', nome) });
+
+    const colunas = (id, rotulos, dados, cor, rotulo) => this.grafico(id, { type: 'bar',
+      data: { labels: rotulos, datasets: [{ label: rotulo, data: dados, backgroundColor: corHub(cor), borderRadius: 3 }] },
+      options: { scales: { x: { grid: { display: false } }, y: { grid: this.grade(), beginAtZero: true, ticks: { precision: 0 } } }, plugins: { legend: { display: false } } } });
+
+    // Duração
+    const fDur = [['1 dia', 1, 1], ['2–3', 2, 3], ['4–7', 4, 7], ['8–15', 8, 15], ['16–30', 16, 30], ['> 30', 31, 1e9]];
+    colunas('af-g-dur', fDur.map(f => f[0]), fDur.map(f => rows.filter(r => r.dias >= f[1] && r.dias <= f[2]).length), '--hub-cat-2', 'Registros');
+
+    // Faixa etária × sexo
+    const fId = [['até 29', 0, 29], ['30–39', 30, 39], ['40–49', 40, 49], ['50–59', 50, 59], ['60+', 60, 200]];
+    const sexos = Array.from(new Set(rows.map(r => r.sexo))).sort(), corSexo = ['--hub-cat-1', '--hub-cat-2', '--hub-cat-outros'];
+    this.grafico('af-g-idade', { type: 'bar',
+      data: { labels: fId.map(f => f[0]), datasets: sexos.map((s, i) => ({ label: s, data: fId.map(f => rows.filter(r => r.sexo === s && r.idade >= f[1] && r.idade <= f[2]).length), backgroundColor: corHub(corSexo[Math.min(i, 2)]), borderRadius: 3 })) },
+      options: { scales: { x: { grid: { display: false } }, y: { grid: this.grade(), beginAtZero: true, ticks: { precision: 0 } } }, plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } } } } });
+
+    // CID por capítulo (só autorizados)
+    if (this.autorizado) {
+      const porCap = {}; rows.forEach(r => porCap[r.cap] = (porCap[r.cap] || 0) + 1);
+      this.barras('af-g-cid', Object.keys(porCap).map(k => ({ nome: k, total: porCap[k] })).sort((a, b) => b.total - a.total), { max: 8, rotulo: 'Registros', cor: '--hub-cat-5' });
+    }
+
+    // Frequência por servidor
+    const porPessoa = {}; rows.forEach(r => porPessoa[r.pessoa] = (porPessoa[r.pessoa] || 0) + 1);
+    const fFreq = [['1 registro', 1, 1], ['2–3', 2, 3], ['4–6', 4, 6], ['7–10', 7, 10], ['Mais de 10', 11, 1e9]];
+    colunas('af-g-freq', fFreq.map(f => f[0]), fFreq.map(f => Object.values(porPessoa).filter(n => n >= f[1] && n <= f[2]).length), '--hub-cat-4', 'Servidores');
+  }
+
+  // ============================================================ DADOS (sem nomes)
+  tabelaAgr(id, titulo, linhas, colunas, extraHeader) {
+    const corpo = linhas.length ? `<div style="max-height: 360px; overflow:auto;"><table class="table table-sm table-hover align-middle mb-0 small" id="${id}">
+      <thead class="table-light" style="position: sticky; top: 0;"><tr>${colunas.map((c, i) => `<th class="${i ? 'text-end' : ''}">${c}</th>`).join('')}</tr></thead>
+      <tbody>${linhas.map(l => `<tr>${l.map((v, i) => `<td class="${i ? 'text-end' : ''}">${i ? v : esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : this.semDados();
+    return this.card(titulo, corpo, (linhas.length ? `<button class="btn btn-sm btn-light" onclick="Exportador.copiarTabelaSimples('${id}')"><i class="bi bi-clipboard me-1"></i>Copiar</button>` : '') + (extraHeader || ''));
+  }
+
+  agrupar(rows, chave) {
+    const g = {};
+    rows.forEach(r => { const k = chave(r); const x = g[k] = g[k] || { reg: 0, dias: 0, pessoas: new Set() }; x.reg++; x.dias += r.d; x.pessoas.add(r.pessoa); });
+    return Object.keys(g).map(k => ({ nome: k, reg: g[k].reg, dias: g[k].dias, pessoas: g[k].pessoas.size })).sort((a, b) => b.dias - a.dias);
+  }
+
+  renderDados(rows) {
+    const alvo = this.el('af-dados');
+    if (!rows.length) { alvo.innerHTML = this.semDados(); return; }
+    const linha = x => [x.nome, this.n(x.dias), this.n(x.reg), this.n(x.pessoas), (x.dias / x.reg).toLocaleString('pt-BR', { maximumFractionDigits: 1 })];
+    const cab = ['', 'Dias', 'Registros', 'Servidores', 'Média de dias'];
+    const faixasDur = [['1 dia', 1, 1], ['2–3 dias', 2, 3], ['4–7 dias', 4, 7], ['8–15 dias', 8, 15], ['16–30 dias', 16, 30], ['Mais de 30', 31, 1e9]];
+    const dur = faixasDur.map(f => { const l = rows.filter(r => r.dias >= f[1] && r.dias <= f[2]); return [f[0], this.n(l.length), this.n(l.reduce((a, r) => a + r.d, 0))]; });
+    const faixasIdade = [['até 29', 0, 29], ['30–39', 30, 39], ['40–49', 40, 49], ['50–59', 50, 59], ['60+', 60, 200]];
+    const sexos = Array.from(new Set(rows.map(r => r.sexo))).sort();
+    const idade = faixasIdade.map(f => [f[0]].concat(sexos.map(s => this.n(rows.filter(r => r.sexo === s && r.idade >= f[1] && r.idade <= f[2]).length))));
+    const porPessoa = {}; rows.forEach(r => porPessoa[r.pessoa] = (porPessoa[r.pessoa] || 0) + 1);
+    const freq = [['1 afastamento', 1, 1], ['2–3', 2, 3], ['4–6', 4, 6], ['7–10', 7, 10], ['Mais de 10', 11, 1e9]].map(f => [f[0], this.n(Object.values(porPessoa).filter(n => n >= f[1] && n <= f[2]).length)]);
+
+    alvo.innerHTML = `
+      <div class="small text-muted mb-3"><i class="bi bi-shield-lock me-1"></i>Esta aba não mostra nomes. Os números respeitam os filtros lá em cima.</div>
+      <div class="row g-3 mb-3"><div class="col-12">${this.tabelaAgr('af-tab-lot', 'Lotações — dias, registros e servidores afastados', this.agrupar(rows, r => r.lot).map(linha), ['Lotação'].concat(cab.slice(1)))}</div></div>
+      <div class="row g-3 mb-3"><div class="col-lg-7">${this.tabelaAgr('af-tab-cargo', 'Cargos', this.agrupar(rows, r => r.cargo).map(linha), ['Cargo'].concat(cab.slice(1)))}</div>
+        <div class="col-lg-5">${this.tabelaAgr('af-tab-tipo', 'Tipos de afastamento', this.agrupar(rows, r => r.tipo).map(linha), ['Tipo'].concat(cab.slice(1)))}</div></div>
+      <div class="row g-3 mb-3"><div class="col-lg-4">${this.tabelaAgr('af-tab-dur', 'Duração dos afastamentos', dur, ['Duração', 'Registros', 'Dias'])}</div>
+        <div class="col-lg-4">${this.tabelaAgr('af-tab-idade', 'Faixa etária e sexo (registros)', idade, ['Idade'].concat(sexos))}</div>
+        <div class="col-lg-4">${this.tabelaAgr('af-tab-freq', 'Frequência por servidor', freq, ['Afastamentos no período', 'Servidores'])}</div></div>
+      ${this.autorizado ? `<div class="row g-3 mb-3"><div class="col-12">${this.tabelaAgr('af-tab-cid', 'Motivos — CID por capítulo (perfil autorizado)', this.agrupar(rows, r => r.cap).map(linha), ['Capítulo do CID-10'].concat(cab.slice(1)))}</div></div>` : ''}
+      ${this.htmlBradford()}`;
+  }
+
+  // ============================================================ PLANO DE AÇÃO
+  renderAcoes(rows) {
+    const lots = this.agrupar(this.filtrados('lotacao').map(r => Object.assign(r, { d: this.diasNoPeriodo(r) })), r => r.lot);
+    const media = lots.length ? lots.reduce((a, l) => a + l.dias, 0) / lots.length : 0;
+    const acima = lots.filter(l => l.dias > media * 2 && l.pessoas >= 3).slice(0, 15);
+    this.el('af-acoes').innerHTML = `<div class="row g-3">
+      ${this.acao('bi-hospital', 'Afastados pelo INSS em curso', 'contatar o servidor para apresentar novo atestado ou programar o retorno; os mais próximos do fim aparecem primeiro.', [], [],
+        this.autorizado ? '<button class="btn btn-sm btn-outline-primary" onclick="App.afastamentos.carregarINSS()"><i class="bi bi-eye me-1"></i>Mostrar lista (contém nomes)</button><div id="af-inss" class="mt-2"></div>' : 'Lista nominal disponível só para pessoas autorizadas da USOST.')}
+      ${this.acao('bi-exclamation-triangle', 'Lotações com afastamento acima do dobro da média', `conversar com a chefia sobre causas e prevenção. Média por lotação no período: ${this.n(Math.round(media))} dias.`,
+        ['Lotação', 'Dias', 'Servidores'], acima.map(l => [esc(l.nome), `<b class="text-danger">${this.n(l.dias)}</b>`, this.n(l.pessoas)]), 'Nenhuma lotação acima do dobro da média.')}
+    </div>`;
+  }
+
+  carregarINSS() {
+    const alvo = this.el('af-inss');
+    alvo.innerHTML = this.carregando('Carregando...');
+    google.script.run
+      .withSuccessHandler(lista => {
+        if (!lista.length) { alvo.innerHTML = this.semDados('Nenhum afastamento pelo INSS em curso.'); return; }
+        const dt = s => s ? s.split('-').reverse().join('/') : 'sem data de fim';
+        alvo.innerHTML = `<div style="max-height: 320px; overflow:auto;"><table class="table table-sm table-hover align-middle mb-0 small" id="af-tab-inss">
+          <thead class="table-light"><tr><th>Nome</th><th>Lotação</th><th>Início</th><th>Fim previsto</th><th class="text-end">Dias até o fim</th></tr></thead>
+          <tbody>${lista.map(x => `<tr><td>${esc(x.nome)}<div class="text-muted">${esc(x.cargo)}</div></td><td>${esc(x.lotacao)}</td><td>${dt(x.inicio)}</td><td>${dt(x.fim)}</td>
+            <td class="text-end">${x.diasParaFim === null ? '—' : `<span class="badge ${x.diasParaFim <= 15 ? 'bg-danger' : 'bg-light text-dark border'}">${x.diasParaFim}</span>`}</td></tr>`).join('')}</tbody></table></div>
+          <div class="d-flex justify-content-between align-items-center mt-2"><small class="text-muted">${lista.length} pessoa(s). Etiqueta vermelha = termina em até 15 dias.</small>
+          <button class="btn btn-sm btn-outline-secondary" onclick="Exportador.copiarTabelaSimples('af-tab-inss')"><i class="bi bi-clipboard me-1"></i>Copiar</button></div>`;
+      })
+      .withFailureHandler(e => alvo.innerHTML = `<div class="alert alert-warning small">${esc(e.message)}</div>`)
+      .getAfastadosINSS();
+  }
+
+  // ============================================================ FATOR DE BRADFORD (D70) — só dado, sem nomes, sem plano de ação
+  // B = S² × D · S = episódios, D = dias · janela: 12 meses até o fim do período escolhido · só atestado médico e odontológico
+  // Atestados emendados (o seguinte começa até 1 dia depois do anterior) = 1 episódio. Filtros de lotação/cargo/sexo valem; o de tipo não.
+  bradford() {
+    const fimJ = this.periodo().ate, iniJ = new Date(fimJ); iniJ.setUTCFullYear(iniJ.getUTCFullYear() - 1); iniJ.setUTCDate(iniJ.getUTCDate() + 1);
+    const f = this.f, tipos = ['Atestado médico', 'Atestado odontológico'];
+    const regs = this.raw.filter(r => tipos.indexOf(r.tipo) !== -1 && r.ini <= fimJ && r.fim >= iniJ &&
+      (!f.lotacao || r.lot === f.lotacao) && (!f.cargo || r.cargo === f.cargo) && (!f.sexo || r.sexo === f.sexo));
+    const porPessoa = {};
+    regs.forEach(r => (porPessoa[r.pessoa] = porPessoa[r.pessoa] || []).push(r));
+    return { ini: iniJ, fim: fimJ, pessoas: Object.keys(porPessoa).map(k => {
+      const l = porPessoa[k].sort((a, b) => a.ini - b.ini);
+      let episodios = 0, fimEp = null, dias = 0;
+      l.forEach(r => {
+        if (!fimEp || r.ini - fimEp > AF_DIA) episodios++;            // novo episódio se não emenda com o anterior
+        if (!fimEp || r.fim > fimEp) fimEp = r.fim;
+        const a0 = r.ini > iniJ ? r.ini : iniJ, b0 = [r.fim, fimJ, this.hoje].reduce((m, d) => d < m ? d : m);   // janela própria de 12 meses (não depende do filtro "De")
+        dias += Math.max(0, Math.round((b0 - a0) / AF_DIA) + 1);
+      });
+      const ult = l[l.length - 1], b = episodios * episodios * dias;
+      return { lot: ult.lot, cargo: ult.cargo, episodios, dias, b, faixa: b > 500 ? 'Crítico' : b > 200 ? 'Alto' : b > 50 ? 'Atenção' : 'Normal' };
+    }) };
+  }
+
+  htmlBradford() {
+    const bf = this.bradford(), P = bf.pessoas, faixas = ['Normal', 'Atenção', 'Alto', 'Crítico'];
+    const lim = { Normal: 'até 50', 'Atenção': '51 a 200', Alto: '201 a 500', 'Crítico': 'acima de 500' };
+    const cor = { Normal: 'bg-light text-dark border', 'Atenção': 'bg-warning text-dark', Alto: 'bg-orange text-white', 'Crítico': 'bg-danger' };
+    const nn = v => this.n(v, true);   // grupos com menos de 3 pessoas → "<3"
+    const dist = faixas.map(fx => { const l = P.filter(p => p.faixa === fx); return [`<span class="badge ${cor[fx]}" style="${fx === 'Alto' ? 'background: var(--hub-laranja);' : ''}">${fx}</span> <span class="text-muted">(${lim[fx]})</span>`, nn(l.length), l.length ? Math.round(l.reduce((a, p) => a + p.episodios, 0) / l.length * 10) / 10 + '' : '—', l.length ? Math.round(l.reduce((a, p) => a + p.dias, 0) / l.length * 10) / 10 + '' : '—']; });
+    const cruz = chave => {
+      const g = {};
+      P.forEach(p => { const x = g[chave(p)] = g[chave(p)] || { Normal: 0, 'Atenção': 0, Alto: 0, 'Crítico': 0, total: 0 }; x[p.faixa]++; x.total++; });
+      return Object.keys(g).map(k => ({ nome: k, ...g[k] })).sort((a, b) => (b['Crítico'] + b.Alto) - (a['Crítico'] + a.Alto) || b.total - a.total)
+        .map(x => [x.nome, nn(x.total), nn(x['Atenção']), nn(x.Alto), nn(x['Crítico'])]);
+    };
+    const fmt = d => d.toLocaleDateString('pt-BR', { timeZone: 'UTC' });
+    // tabelaAgr escapa só a 1ª coluna; a distribuição usa HTML próprio na 1ª coluna
+    const tabDist = `<table class="table table-sm align-middle small mb-0" id="af-tab-bradford"><thead class="table-light"><tr><th>Faixa (Bradford)</th><th class="text-end">Pessoas</th><th class="text-end">Episódios (média)</th><th class="text-end">Dias (média)</th></tr></thead>
+      <tbody>${dist.map(l => `<tr>${l.map((v, i) => `<td class="${i ? 'text-end' : ''}">${v}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+    return `<div class="card shadow-sm rounded-3 mt-1"><div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2"><h6 class="mb-0"><i class="bi bi-calculator me-1"></i>Fator de Bradford — ${fmt(bf.ini)} a ${fmt(bf.fim)}</h6>
+        <button class="btn btn-sm btn-light" onclick="Exportador.copiarTabelaSimples('af-tab-bradford')"><i class="bi bi-clipboard me-1"></i>Copiar</button></div>
+      <div class="card-body">
+        <div class="small text-muted mb-3"><b>B = S² × D</b> — S = episódios (atestados emendados contam como 1), D = dias afastados, nos últimos 12 meses até o fim do período escolhido. Só <b>atestado médico e odontológico</b> (INSS, acidente e licenças longas ficam de fora). Destaca quem tem <b>muitas ausências curtas</b>, que desorganizam a escala. Uso: <b>triagem para acolhimento pela USOST</b>, não critério disciplinar. Sem nomes; grupos com menos de 3 pessoas aparecem como "&lt;3". ${this.n(P.length)} pessoas com atestado no período.</div>
+        <div class="row g-3">
+          <div class="col-lg-5">${tabDist}</div>
+          <div class="col-lg-7">${this.tabelaAgr('af-tab-bradford-lot', 'Lotações — pessoas por faixa (mais Alto + Crítico primeiro)', cruz(p => p.lot), ['Lotação', 'Pessoas', 'Atenção', 'Alto', 'Crítico'])}</div>
+          <div class="col-12">${this.tabelaAgr('af-tab-bradford-cargo', 'Cargos — pessoas por faixa', cruz(p => p.cargo), ['Cargo', 'Pessoas', 'Atenção', 'Alto', 'Crítico'])}</div>
+        </div>
+      </div></div>`;
+  }
+
+}
+</script>

@@ -1,0 +1,23 @@
+.clasprc.json
+.env
+dados-reais/
+*.xlsx
+*.xls
+*.csv
+!fixtures/*.csv
+node_modules/
+
+# Dados reais (LGPD) — nunca versionar
+DIVGP/
+USOST/
+UAP/
+UDP/
+*.xlsx
+*.xls
+!fixtures/**
+
+# Configuração local do clasp (scriptId)
+.clasp.json
+.claude/
+.DS_Store
+AUDITORIA.md

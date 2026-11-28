@@ -1,0 +1,227 @@
+<!--
+  ============================================================================
+  HUB › Acesso — TELA (roda no navegador)
+  ============================================================================
+  HubAcesso: entrada por link pessoal, sessão na aba do navegador (sessionStorage), botão Sair e o desvio de TODAS as chamadas
+  google.script.run.xxx(...) para o porteiro rpc('xxx', [...], sessao) do servidor — os módulos não precisam mudar.
+  ModuloUsuarios: Organograma › Usuários e acessos (só admin GERAL): cadastrar pessoas, ativar/desativar, gerar e copiar link.
+  Servidor: HUB_Acesso_Servidor.gs. Mapa: ARQUITETURA.md
+-->
+<script>
+const HUB_FUNCOES_LIVRES = ['pedirLinkAcesso', 'entrarComChave', 'sairDoHub', 'solicitarAcesso', 'getUnidadesParaPedido', 'rpc'];
+
+const HubAcesso = {
+  sessao: null, ctx: null,
+  ler() { try { return sessionStorage.getItem('hub_sessao'); } catch (e) { return this._mem || null; } },
+  guardar(t) { try { t ? sessionStorage.setItem('hub_sessao', t) : sessionStorage.removeItem('hub_sessao'); } catch (e) { this._mem = t; } },
+
+  // Toda chamada google.script.run.<função>(...) vira rpc('<função>', [...], sessao). Sessão expirada → tela de entrada.
+  instalarPorteiro() {
+    const real = Object.getOwnPropertyDescriptor(google.script, 'run');
+    const runReal = () => real.get ? real.get.call(google.script) : real.value;
+    const me = this;
+    Object.defineProperty(google.script, 'run', { configurable: true, get() {
+      let ok = () => {}, falha = e => console.error(e);
+      const px = new Proxy({}, { get(t, nome) {
+        if (nome === 'withSuccessHandler') return f => { ok = f; return px; };
+        if (nome === 'withFailureHandler') return f => { falha = f; return px; };
+        return (...args) => {
+          const r = runReal().withSuccessHandler(ok).withFailureHandler(e => {
+            if (String(e && e.message).indexOf('SESSAO_EXPIRADA') !== -1) { me.expirou(); return; }
+            falha(e);
+          });
+          return HUB_FUNCOES_LIVRES.indexOf(nome) !== -1 ? r[nome](...args) : r.rpc(nome, args, me.sessao);
+        };
+      } });
+      return px;
+    } });
+  },
+
+  iniciar(depois) {
+    this.instalarPorteiro();
+    this.depois = depois;
+    const chave = (typeof HUB_CHAVE_LINK !== 'undefined' && HUB_CHAVE_LINK) || '';
+    if (chave) { this.telaEntrada('Abrindo o seu acesso...', true); google.script.run.withSuccessHandler(r => this.entrou(r)).withFailureHandler(e => this.telaEntrada(e.message)).entrarComChave(chave); return; }
+    this.sessao = this.ler();
+    if (!this.sessao) { this.telaEntrada(); return; }
+    google.script.run.withSuccessHandler(c => { this.ctx = c; this.mostrarApp(); }).withFailureHandler(e => this.telaEntrada(e.message)).getContextoAcesso();
+  },
+  entrou(r) { this.sessao = r.sessao; this.guardar(r.sessao); this.ctx = r.contexto; this.mostrarApp(); },
+  expirou() { this.guardar(null); this.sessao = null; this.telaEntrada('Seu acesso encerrou (1 hora sem uso ou 8 horas no total). Clique de novo no link do seu e-mail.'); },
+  sair() {
+    const t = this.sessao; this.guardar(null); this.sessao = null; this.ctx = null;
+    if (t) google.script.run.sairDoHub(t);
+    this.telaEntrada('Você saiu. Para entrar de novo, clique no link do seu e-mail.');
+  },
+
+  mostrarApp() {
+    document.getElementById('hub-login').classList.add('d-none');
+    document.getElementById('hub-app').classList.remove('d-none');
+    const c = this.ctx;
+    document.getElementById('hub-usuario').innerHTML = `<span class="small text-white-50 me-2 d-none d-xl-inline" title="${esc(c.email)} · ${esc(c.unidade || '')}"><i class="bi bi-person-circle me-1"></i>${esc(c.nome)}</span>
+      <button class="btn btn-sm btn-light" onclick="HubAcesso.sair()"><i class="bi bi-box-arrow-right me-1"></i>Sair</button>`;
+    document.getElementById('btnAtualizarGeral').classList.toggle('d-none', !c.admin);
+    if (this.depois) this.depois(c);
+  },
+
+  telaEntrada(msg, carregando) {
+    document.getElementById('hub-app').classList.add('d-none');
+    const el = document.getElementById('hub-login'); el.classList.remove('d-none');
+    el.innerHTML = `<div class="container py-5" style="max-width: 520px;">
+      <div class="card shadow-sm rounded-3"><div class="card-body p-4">
+        <h4 class="mb-1" style="font-family: var(--hub-fonte-titulo); color: var(--hub-azul);">HUB de Gestão DIVGP</h4>
+        <div class="text-muted small mb-3">HU-UnB / EBSERH</div>
+        ${msg ? `<div class="alert ${carregando ? 'alert-light' : 'alert-warning'} small">${carregando ? '<span class="spinner-border spinner-border-sm me-1"></span>' : ''}${esc(msg)}</div>` : ''}
+        ${carregando ? '' : `
+        <p class="small mb-2">Para entrar, use o <b>link pessoal</b> que chegou no seu e-mail (procure "HUB DIVGP"). Não tem ou perdeu?</p>
+        <label class="form-label small fw-bold mb-1">Seu e-mail cadastrado</label>
+        <div class="input-group mb-2"><input type="email" id="hub-login-email" class="form-control" placeholder="nome@ebserh.gov.br">
+          <button class="btn btn-primary" id="hub-login-btn" onclick="HubAcesso.pedirLink()">Receber meu link</button></div>
+        <div id="hub-login-resp" class="small"></div>
+        <hr>
+        <div class="small text-muted"><i class="bi bi-shield-lock me-1"></i><b>Acesso restrito.</b> Os dados são de uso interno da gestão de pessoas do HU-UnB e todos os acessos são registrados.
+          Sem cadastro ou sem receber o e-mail? Fale com a DIVGP (divgp@exemplo.gov.br).</div>
+        <div class="small mt-2"><a href="https://view.genially.com/6904a15096ea1e779a572269" target="_blank" rel="noopener"><i class="bi bi-question-circle me-1"></i>Ver o guia interativo do HUB</a></div>`}
+      </div></div></div>`;
+  },
+  // Pedido de acesso de quem não está na lista (D60): grava para a DIVGP aprovar; não gasta e-mail
+  formPedido() {
+    const resp = document.getElementById('hub-login-resp'), email = document.getElementById('hub-login-email').value;
+    resp.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Carregando unidades...';
+    google.script.run.withSuccessHandler(us => {
+      resp.innerHTML = `<div class="border rounded-3 p-2 bg-light">
+        <div class="fw-bold mb-1">Solicitar acesso</div>
+        <input id="ped-nome" class="form-control form-control-sm mb-1" placeholder="Seu nome">
+        <select id="ped-unidade" class="form-select form-select-sm mb-1"><option value="">Sua unidade...</option>${us.map(u => `<option value="${esc(u.id)}">${esc(u.nome)}</option>`).join('')}</select>
+        <select id="ped-papel" class="form-select form-select-sm mb-2"><option value="TITULAR">Sou chefe titular</option><option value="INTERINO">Sou chefe interino</option><option value="EQUIPE">Sou da equipe</option><option value="OUTRO">Outro</option></select>
+        <button class="btn btn-sm btn-primary" onclick="HubAcesso.enviarPedido(this)">Enviar pedido para a DIVGP</button><div id="ped-resp" class="mt-2"></div></div>`;
+      HubAcesso._emailPedido = email;
+    }).withFailureHandler(e => resp.innerHTML = `<div class="alert alert-danger py-2">${esc(e.message)}</div>`).getUnidadesParaPedido();
+  },
+  enviarPedido(btn) {
+    btn.disabled = true;
+    google.script.run.withSuccessHandler(r => document.getElementById('ped-resp').innerHTML = `<div class="alert alert-success py-2 mb-0">${esc(r.msg)}</div>`)
+      .withFailureHandler(e => { btn.disabled = false; document.getElementById('ped-resp').innerHTML = `<div class="alert alert-danger py-2 mb-0">${esc(e.message)}</div>`; })
+      .solicitarAcesso(this._emailPedido, document.getElementById('ped-nome').value, document.getElementById('ped-unidade').value, document.getElementById('ped-papel').value);
+  },
+  pedirLink() {
+    const email = document.getElementById('hub-login-email').value, btn = document.getElementById('hub-login-btn'), resp = document.getElementById('hub-login-resp');
+    btn.disabled = true; resp.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Enviando...';
+    google.script.run.withSuccessHandler(r => { btn.disabled = false; resp.innerHTML = `<div class="alert ${r.ok ? 'alert-success' : 'alert-warning'} py-2 mb-2">${esc(r.msg)}</div>` +
+        (r.podeSolicitar ? '<button class="btn btn-sm btn-outline-primary" onclick="HubAcesso.formPedido()"><i class="bi bi-person-raised-hand me-1"></i>Solicitar acesso</button>' : ''); })
+      .withFailureHandler(e => { btn.disabled = false; resp.innerHTML = `<div class="alert alert-danger py-2 mb-0">${esc(e.message)}</div>`; })
+      .pedirLinkAcesso(email);
+  }
+};
+
+// ============================================================ Organograma › Usuários e acessos (admin GERAL)
+// LISTA ÚNICA (D59): quem entra e, pelo papel "Chefe", quem chefia cada unidade no organograma e recebe os avisos.
+class ModuloUsuarios extends PainelBase {
+  load() {
+    const alvo = this.el('org-usuarios-conteudo');
+    alvo.innerHTML = this.carregando('Carregando a lista...');
+    google.script.run.withSuccessHandler(d => this.receber(d))
+      .withFailureHandler(e => alvo.innerHTML = `<div class="alert alert-danger">${esc(e.message)}</div>`).getUsuarios();
+  }
+  receber(d) {
+    this.d = d; if (App._organograma) App._organograma.dados = null;   // organograma relê a lista ao abrir
+    this.render();
+    if (this.preencher) { const p = this.preencher; this.preencher = null; this.editar(-1, p); }
+  }
+  render() {
+    const d = this.d, rot = { total: 'Acesso total', area: 'Área e abaixo', unidade: 'Só a unidade', nenhum: 'Sem acesso' };
+    const papelSel = (u, i) => `<select class="form-select form-select-sm py-0" style="width: auto; font-size: .78rem;" onchange="App.usuarios.mudar(${i}, 'papel', this.value)">${Object.keys(d.papeis).map(k => `<option value="${k}" ${(u.papel || 'OUTRO') === k ? 'selected' : ''}>${d.papeis[k]}</option>`).join('')}</select>`;
+    const pedidos = d.pedidos || [];
+    this.el('org-usuarios-conteudo').innerHTML = `
+      ${pedidos.length ? `<div class="mb-3">${this.card(`<i class="bi bi-person-raised-hand me-1"></i>Pedidos de acesso (${pedidos.length})`, `
+        <table class="table table-sm align-middle small mb-0"><thead class="table-light"><tr><th>Pessoa</th><th>Unidade</th><th>Diz ser</th><th>Pedido em</th><th></th></tr></thead>
+        <tbody>${pedidos.map(p => `<tr><td><b>${esc(p.nome)}</b><div>${esc(p.email)}</div></td><td>${esc(p.unidadeNome || '—')}</td><td>${esc(d.papeis[p.papel] || p.papel)}</td><td>${new Date(p.data).toLocaleDateString('pt-BR')}</td>
+          <td class="text-nowrap"><button class="btn btn-sm btn-success py-0" onclick="App.usuarios.decidir(${p.linha}, true, this)">Liberar</button> <button class="btn btn-sm btn-outline-secondary py-0" onclick="App.usuarios.decidir(${p.linha}, false, this)">Recusar</button></td></tr>`).join('')}</tbody></table>`)}</div>` : ''}
+      <div class="row g-3">
+        <div class="col-xl-8">${this.card('Quem pode entrar no HUB', `
+          <div class="d-flex flex-wrap gap-2 mb-2">
+            <input type="search" class="form-control form-control-sm" style="max-width: 300px;" placeholder="Buscar pessoa, e-mail ou unidade..." value="${esc(this.filtroUnidade || '')}" oninput="PainelBase.filtrar('usu-tab', this.value)">
+            <span class="small text-muted align-self-center">Papel "Chefe" define o chefe da unidade no organograma e nos avisos (interino vale sobre o titular).</span>
+          </div>
+          <div style="max-height: 600px; overflow:auto;"><table class="table table-sm table-hover align-middle small mb-0" id="usu-tab">
+            <thead class="table-light" style="position: sticky; top: 0;"><tr><th>Pessoa</th><th>Unidade</th><th>Papel</th><th>Nível</th><th>Admin</th><th>Ativo</th><th>Último acesso</th><th></th></tr></thead>
+            <tbody>${d.usuarios.map((u, i) => `<tr class="${u.ativo ? '' : 'text-muted'}">
+              <td><b>${esc(u.nome || '—')}</b><div>${esc(u.email)}</div></td>
+              <td>${esc(u.unidadeNome || u.unidade || '—')}</td>
+              <td>${papelSel(u, i)}</td>
+              <td><span class="org-${u.nivel}"><span class="org-leg"></span> ${rot[u.nivel] || u.nivel}</span>${u.nivelPessoal ? ' <span class="badge bg-warning text-dark">pessoal</span>' : ''}</td>
+              <td>${u.admin ? `<span class="badge bg-primary">${esc(u.admin)}</span>` : '—'}</td>
+              <td><div class="form-check form-switch mb-0"><input class="form-check-input" type="checkbox" ${u.ativo ? 'checked' : ''} onchange="App.usuarios.mudar(${i}, 'ativo', this.checked)" title="Ativo = pode entrar"></div></td>
+              <td>${u.ultimoAcesso ? new Date(u.ultimoAcesso).toLocaleString('pt-BR') : 'nunca'}</td>
+              <td class="text-nowrap"><button class="btn btn-sm btn-light border py-0" title="Editar" onclick="App.usuarios.editar(${i})"><i class="bi bi-pencil"></i></button>
+                ${u.ativo ? `<button class="btn btn-sm btn-light border py-0" title="Gerar novo link e copiar (para mandar por Outlook/Teams; invalida o anterior)" onclick="App.usuarios.copiarLink(${i}, this)"><i class="bi bi-link-45deg"></i></button>` : ''}</td></tr>`).join('')}</tbody>
+          </table></div>`, `<div class="d-flex gap-2"><button class="btn btn-sm btn-light" onclick="App.usuarios.colar()"><i class="bi bi-clipboard-plus me-1"></i>Colar várias</button><button class="btn btn-sm btn-light" onclick="App.usuarios.editar(-1)"><i class="bi bi-person-plus me-1"></i>Nova pessoa</button></div>`)}</div>
+        <div class="col-xl-4"><div id="usu-form">${this.card('Como funciona', `<ul class="small mb-0">
+          <li>Esta lista é o <b>único lugar</b> de cadastro. O <b>chefe</b> de cada unidade no organograma e nos avisos vem daqui (papel "Chefe titular" ou "Chefe interino").</li>
+          <li>O <b>nível de acesso</b> vem da unidade (cor no organograma); "nível pessoal" só para exceções.</li>
+          <li>A pessoa abre o HUB e clica em <b>Receber meu link</b>: o link chega na caixa dela e vale 6 meses. Quem não está na lista pode <b>Solicitar acesso</b> — o pedido aparece aqui em cima.</li>
+          <li><i class="bi bi-link-45deg"></i> gera um link novo para mandar por Outlook/Teams, sem gastar a cota.</li>
+          <li>Desligar <b>Ativo</b> corta o acesso na hora. Nada é apagado.</li></ul>`)}</div></div>
+      </div>`;
+    if (this.filtroUnidade) { PainelBase.filtrar('usu-tab', this.filtroUnidade); this.filtroUnidade = ''; }
+  }
+  dadosDe(u) { return { email: u.email, nome: u.nome, unidade: u.unidade, papel: u.papel || 'OUTRO', nivelPessoal: u.nivelPessoal || '', admin: u.admin || '', ativo: u.ativo, obs: u.obs || '' }; }
+  // Edição rápida na própria linha (papel, ativo)
+  mudar(i, campo, valor) {
+    const d = this.dadosDe(this.d.usuarios[i]); d[campo] = valor;
+    google.script.run.withSuccessHandler(r => this.receber(r)).withFailureHandler(e => { alert('Não foi possível salvar: ' + e.message); this.render(); }).salvarUsuario(d);
+  }
+  editar(i, pre) {
+    const u = i >= 0 ? this.d.usuarios[i] : Object.assign({ email: '', nome: '', unidade: '', papel: 'OUTRO', admin: '', ativo: true, nivelPessoal: '', obs: '' }, pre || {});
+    const op = (lista, atual) => lista.map(([v, t]) => `<option value="${esc(v)}" ${v === atual ? 'selected' : ''}>${esc(t)}</option>`).join('');
+    this.el('usu-form').innerHTML = this.card(i >= 0 ? 'Editar pessoa' : 'Nova pessoa', `
+      <label class="form-label small mb-0">E-mail</label><input id="usu-email" class="form-control form-control-sm mb-2" ${i >= 0 ? 'readonly' : ''}>
+      <label class="form-label small mb-0">Nome</label><input id="usu-nome" class="form-control form-control-sm mb-2">
+      <label class="form-label small mb-0">Unidade (organograma)</label><select id="usu-unidade" class="form-select form-select-sm mb-2"><option value="">—</option>${op(this.d.unidades.map(x => [x.id, x.nome]), u.unidade)}</select>
+      <label class="form-label small mb-0">Papel</label><select id="usu-papel" class="form-select form-select-sm mb-2">${op(Object.keys(this.d.papeis).map(k => [k, this.d.papeis[k]]), u.papel || 'OUTRO')}</select>
+      <label class="form-label small mb-0">Nível pessoal (exceção)</label><select id="usu-nivel" class="form-select form-select-sm mb-2"><option value="">— usar o da unidade —</option>${op(Object.keys(this.d.niveis).map(k => [k, this.d.niveis[k]]), u.nivelPessoal)}</select>
+      <label class="form-label small mb-0">Administrador</label><select id="usu-admin" class="form-select form-select-sm mb-2">${op(this.d.admins.map(a => [a, a || 'não']), u.admin)}</select>
+      <div class="form-check mb-2"><input class="form-check-input" type="checkbox" id="usu-ativo" ${u.ativo ? 'checked' : ''}><label class="form-check-label small" for="usu-ativo">Ativo (pode entrar)</label></div>
+      <label class="form-label small mb-0">Observação</label><input id="usu-obs" class="form-control form-control-sm mb-3">
+      <div class="d-flex gap-2"><button class="btn btn-sm btn-primary" onclick="App.usuarios.salvar(this)"><i class="bi bi-save me-1"></i>Salvar</button>
+        <button class="btn btn-sm btn-outline-secondary" onclick="App.usuarios.render()">Cancelar</button></div>`);
+    this.el('usu-email').value = u.email || ''; this.el('usu-nome').value = u.nome || ''; this.el('usu-obs').value = u.obs || '';
+    this.el('usu-form').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+  salvar(btn) {
+    btn.disabled = true;
+    const d = { email: this.el('usu-email').value, nome: this.el('usu-nome').value, unidade: this.el('usu-unidade').value, papel: this.el('usu-papel').value,
+      nivelPessoal: this.el('usu-nivel').value, admin: this.el('usu-admin').value, ativo: this.el('usu-ativo').checked, obs: this.el('usu-obs').value };
+    google.script.run.withSuccessHandler(r => this.receber(r))
+      .withFailureHandler(e => { btn.disabled = false; alert('Não foi possível salvar: ' + e.message); }).salvarUsuario(d);
+  }
+  colar() {
+    this.el('usu-form').innerHTML = this.card('Colar várias pessoas', `
+      <div class="small text-muted mb-2">Copie de uma planilha e cole aqui, <b>uma pessoa por linha</b>, nesta ordem:<br><code>e-mail · nome · unidade (sigla ou nome) · papel (titular, interino, equipe ou outro)</code><br>Quem já estiver na lista é atualizado.</div>
+      <textarea id="usu-lote" class="form-control form-control-sm mb-2" rows="8" placeholder="fulano@ebserh.gov.br&#9;Fulano de Tal&#9;UTIAD&#9;titular"></textarea>
+      <div class="d-flex gap-2"><button class="btn btn-sm btn-primary" onclick="App.usuarios.salvarLote(this)">Salvar</button><button class="btn btn-sm btn-outline-secondary" onclick="App.usuarios.render()">Cancelar</button></div>
+      <div id="usu-lote-resp" class="small mt-2"></div>`);
+  }
+  salvarLote(btn) {
+    btn.disabled = true;
+    google.script.run.withSuccessHandler(r => {
+      const l = r.lote; this.receber(r); this.colar();
+      this.el('usu-lote-resp').innerHTML = `<div class="alert ${l.erros.length ? 'alert-warning' : 'alert-success'} py-2 mb-0">${l.salvos} pessoa(s) salva(s).${l.erros.length ? '<br>Não salvas:<br>' + l.erros.map(esc).join('<br>') : ''}</div>`;
+    }).withFailureHandler(e => { btn.disabled = false; alert(e.message); }).salvarUsuariosEmLote(this.el('usu-lote').value);
+  }
+  decidir(linha, liberar, btn) {
+    btn.disabled = true;
+    google.script.run.withSuccessHandler(r => this.receber(r)).withFailureHandler(e => { btn.disabled = false; alert(e.message); }).decidirPedidoAcesso(linha, liberar);
+  }
+  copiarLink(i, btn) {
+    const u = this.d.usuarios[i];
+    if (!confirm(`Gerar um link novo para ${u.email}? O link anterior dessa pessoa deixa de valer.`)) return;
+    btn.disabled = true;
+    google.script.run.withSuccessHandler(r => {
+      btn.disabled = false;
+      const ok = () => alert(`Link copiado (vale até ${r.validade}). Cole no Outlook/Teams para ${u.email}.`);
+      if (navigator.clipboard) navigator.clipboard.writeText(r.link).then(ok, () => prompt('Copie o link:', r.link)); else prompt('Copie o link:', r.link);
+    }).withFailureHandler(e => { btn.disabled = false; alert(e.message); }).gerarLinkUsuario(u.email);
+  }
+}
+</script>

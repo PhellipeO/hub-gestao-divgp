@@ -1,0 +1,196 @@
+<!--
+  ============================================================================
+  HUB › Central de Comunicações — TELA (roda no navegador)
+  ============================================================================
+  ModuloComunicacoes: Modelos de texto (editor com prévia) · Envios (histórico) · Chefias (e-mails) · Configurações (remetente).
+  Servidor: HUB_Comunicacoes_Servidor.gs. Mapa completo do projeto: ARQUITETURA.md
+-->
+<script>
+class ModuloComunicacoes extends PainelBase {
+  constructor() {
+    super();
+    this.modelos = null;
+    this.atual = null;      // id do modelo aberto no editor
+    this.timerPrevia = null;
+  }
+
+  // Cada submenu da Central chama abrir(secao)
+  abrir(secao) {
+    if (secao === 'modelos') this.carregarModelos();
+    if (secao === 'envios') this.carregarEnvios();
+    if (secao === 'chefias') this.carregarChefias();
+    if (secao === 'config') this.carregarConfig();
+  }
+
+  // ============================================================ MODELOS
+  carregarModelos() {
+    const alvo = this.el('com-modelos-conteudo');
+    alvo.innerHTML = this.carregando('Carregando modelos...');
+    google.script.run
+      .withSuccessHandler(ms => { this.modelos = ms; this.renderModelos(); })
+      .withFailureHandler(e => alvo.innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`)
+      .getModelosComunicacao();
+  }
+
+  renderModelos() {
+    const grupos = {};
+    this.modelos.forEach(m => (grupos[m.relatorio] = grupos[m.relatorio] || []).push(m));
+    const lista = Object.keys(grupos).map(r => `<div class="small text-uppercase fw-bold text-muted mt-2 mb-1">${esc(r)}</div>` + grupos[r].map(m => `
+      <a href="javascript:void(0)" class="list-group-item list-group-item-action ${this.atual === m.id ? 'active' : ''}" onclick="App.comunicacoes.editar('${m.id}')">
+        <div class="d-flex justify-content-between align-items-center"><span><i class="bi ${m.tipo === 'email' ? 'bi-envelope' : 'bi-file-earmark-text'} me-1"></i>${esc(m.nome)}</span>
+        ${m.editado ? '<span class="badge bg-warning text-dark">editado</span>' : '<span class="badge bg-light text-muted border">padrão</span>'}</div></a>`).join('')).join('');
+    this.el('com-modelos-conteudo').innerHTML = `
+      <div class="small mb-3"><b>Como funciona:</b> escolha um modelo, edite o assunto e o texto e clique em <b>Salvar</b>. A prévia ao lado usa dados de exemplo. Os relatórios passam a usar o texto salvo imediatamente.</div>
+      <div class="row g-3">
+        <div class="col-lg-3"><div class="list-group">${lista}</div></div>
+        <div class="col-lg-9" id="com-editor">${this.semDados('Escolha um modelo à esquerda para editar.')}</div>
+      </div>`;
+    if (this.atual) this.editar(this.atual);
+  }
+
+  editar(id) {
+    this.atual = id;
+    const m = this.modelos.find(x => x.id === id);
+    document.querySelectorAll('#com-modelos-conteudo .list-group-item').forEach(a => a.classList.toggle('active', a.getAttribute('onclick').includes(`'${id}'`)));
+    const botoesCampos = Object.keys(m.campos).map(c => `<button type="button" class="btn btn-sm btn-outline-primary me-1 mb-1" title="${esc(m.campos[c])}" onclick="App.comunicacoes.inserirCampo('${c}')">{{${c}}}</button>`).join('');
+    this.el('com-editor').innerHTML = `
+      <div class="row g-3">
+        <div class="col-xl-6">
+          ${this.card(`<i class="bi bi-pencil-square me-1"></i>${esc(m.nome)}`, `
+            <label class="form-label small fw-bold mb-1">${m.tipo === 'email' ? 'Assunto do e-mail' : 'Assunto / título da minuta'}</label>
+            <input type="text" class="form-control form-control-sm mb-2" id="com-assunto" value="${esc(m.assunto)}">
+            <label class="form-label small fw-bold mb-1">Texto</label>
+            <textarea class="form-control form-control-sm font-monospace mb-2" id="com-corpo" rows="14" style="font-size: .85rem;">${esc(m.corpo)}</textarea>
+            <div class="small text-muted mb-1">Inserir campo no cursor (passe o mouse para ver o que é):</div>
+            <div class="mb-2">${botoesCampos}</div>
+            <div class="small text-muted mb-3"><b>**texto**</b> = negrito · linha em branco = novo parágrafo · linha começando com <b>- </b> = item de lista · <b>{{TABELA}}</b> sozinho numa linha = lista de pessoas.</div>
+            <div class="d-flex gap-2 flex-wrap align-items-center">
+              <button class="btn btn-primary btn-sm" onclick="App.comunicacoes.salvarModelo()"><i class="bi bi-check2 me-1"></i>Salvar</button>
+              ${m.editado ? `<button class="btn btn-outline-secondary btn-sm" onclick="App.comunicacoes.restaurar()"><i class="bi bi-arrow-counterclockwise me-1"></i>Restaurar texto padrão</button>` : ''}
+              <small class="text-muted" id="com-status">${m.editado && m.atualizadoEm ? `Editado em ${new Date(m.atualizadoEm).toLocaleString('pt-BR')}${m.atualizadoPor ? ' por ' + esc(m.atualizadoPor) : ''}` : 'Texto padrão'}</small>
+            </div>`)}
+        </div>
+        <div class="col-xl-6">${this.card('<i class="bi bi-eye me-1"></i>Prévia (dados de exemplo)', '<div id="com-previa">' + this.carregando('Montando prévia...') + '</div>')}</div>
+      </div>`;
+    ['com-assunto', 'com-corpo'].forEach(i => this.el(i).addEventListener('input', () => this.agendarPrevia()));
+    this.atualizarPrevia();
+  }
+
+  inserirCampo(c) {
+    const t = this.el('com-corpo'), ini = t.selectionStart, fim = t.selectionEnd, txt = `{{${c}}}`;
+    t.value = t.value.slice(0, ini) + txt + t.value.slice(fim);
+    t.focus(); t.selectionStart = t.selectionEnd = ini + txt.length;
+    this.agendarPrevia();
+  }
+
+  agendarPrevia() { clearTimeout(this.timerPrevia); this.timerPrevia = setTimeout(() => this.atualizarPrevia(), 600); }
+
+  atualizarPrevia() {
+    const m = this.modelos.find(x => x.id === this.atual);
+    google.script.run
+      .withSuccessHandler(p => {
+        const alvo = this.el('com-previa'); if (!alvo) return;
+        const aviso = p.desconhecidos.length ? `<div class="alert alert-warning small py-1 px-2">Campo(s) que não existem neste modelo: <b>${p.desconhecidos.map(c => '{{' + esc(c) + '}}').join(', ')}</b>. Corrija antes de salvar.</div>` : '';
+        // o HTML vem do servidor com todo texto digitado já escapado
+        alvo.innerHTML = aviso + `<div class="small mb-2"><b>Assunto:</b> ${esc(p.assunto)}</div>` +
+          (m.tipo === 'email' ? `<div class="border rounded p-2 bg-white">${p.html}</div>` : `<pre class="border rounded p-2 bg-white small mb-0" style="white-space: pre-wrap;">${esc(p.texto)}</pre>`);
+      })
+      .withFailureHandler(e => { const a = this.el('com-previa'); if (a) a.innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`; })
+      .previaModeloComunicacao(m.id, this.el('com-assunto').value, this.el('com-corpo').value);
+  }
+
+  salvarModelo() {
+    const st = this.el('com-status'); st.innerText = 'Salvando...';
+    google.script.run
+      .withSuccessHandler(() => { st.innerText = 'Salvo às ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); this.carregarModelos(); })
+      .withFailureHandler(e => { st.innerText = ''; alert('Não foi salvo: ' + e.message); })
+      .salvarModeloComunicacao(this.atual, this.el('com-assunto').value, this.el('com-corpo').value);
+  }
+
+  restaurar() {
+    if (!confirm('Voltar ao texto padrão? O texto editado será descartado.')) return;
+    google.script.run.withSuccessHandler(() => this.carregarModelos()).withFailureHandler(e => alert('Erro: ' + e.message)).restaurarModeloPadrao(this.atual);
+  }
+
+  // ============================================================ ENVIOS
+  carregarEnvios() {
+    const alvo = this.el('com-envios-conteudo');
+    alvo.innerHTML = this.carregando('Carregando histórico...');
+    google.script.run
+      .withSuccessHandler(lista => {
+        alvo.innerHTML = this.card('Histórico de envios (mais recentes primeiro)', '<div id="com-lista-envios"></div>');
+        this.lista('com-lista-envios', 'com-tab-envios', [
+          { campo: 'data', titulo: 'Data', formato: v => new Date(v).toLocaleString('pt-BR') },
+          { campo: 'relatorio', titulo: 'Relatório' }, { campo: 'referencia', titulo: 'Referência' }, { campo: 'lotacao', titulo: 'Lotação' },
+          { campo: 'destinatarios', titulo: 'Enviado para', formato: v => `<small>${esc(v)}</small>` },
+          { campo: 'pessoas', titulo: 'Pessoas', alinhar: 'dir' }, { campo: 'enviadoPor', titulo: 'Enviado por', formato: v => `<small>${esc(v)}</small>` }
+        ], lista, 'Nenhum e-mail enviado ainda.');
+      })
+      .withFailureHandler(e => alvo.innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`)
+      .getEnviosComunicacao();
+  }
+
+  // ============================================================ CHEFIAS
+  carregarChefias() {
+    const alvo = this.el('com-chefias-conteudo');
+    alvo.innerHTML = this.carregando('Carregando chefias...');
+    google.script.run
+      .withSuccessHandler(r => {
+        this.chefias = r.lotacoes;
+        const aviso = r.emailsCarregados ? '' : '<div class="alert alert-warning small"><i class="bi bi-exclamation-triangle me-1"></i>Os e-mails das chefias ainda não foram carregados do CNES. Clique em <b>Sincronizar Pastas</b>.</div>';
+        const linhas = r.lotacoes.map((l, i) => {
+          const cnes = l.cnes.length ? l.cnes.map(c => `${esc(c.nome)} <span class="text-muted">(${esc(c.funcao)})</span><br><small>${c.email ? esc(c.email) : '<span class="text-danger">sem e-mail no CNES</span>'}</small>`).join('<hr class="my-1">') : '<span class="text-muted">nenhuma chefia no CNES</span>';
+          const usa = l.manual ? `<span class="badge bg-warning text-dark">e-mail digitado</span>` : (l.cnes.some(c => c.email) ? '<span class="badge bg-success">CNES</span>' : '<span class="badge bg-danger">sem e-mail</span>');
+          return `<tr><td class="fw-bold small">${esc(l.lotacao)}</td><td class="small">${cnes}</td>
+            <td><div class="input-group input-group-sm"><input type="email" class="form-control" id="com-chefia-${i}" placeholder="e-mail que substitui o do CNES" value="${l.manual ? esc(l.manual.email) : ''}">
+            <button class="btn btn-outline-primary" onclick="App.comunicacoes.salvarChefia(${i})">Salvar</button></div></td><td>${usa}</td></tr>`;
+        }).join('');
+        alvo.innerHTML = aviso + this.card('E-mails das chefias por lotação', `
+          <div class="small mb-2"><b>Como funciona:</b> os avisos vão para as chefias do CNES (e-mail institucional). Se uma lotação precisa ir para outro endereço, digite-o aqui: ele <b>substitui</b> o do CNES. Apague e salve para voltar ao CNES.</div>
+          <input type="search" class="form-control form-control-sm mb-2" style="max-width: 320px;" placeholder="Buscar lotação ou chefia..." oninput="PainelBase.filtrar('com-tab-chefias', this.value)">
+          <div style="max-height: 600px; overflow:auto;"><table class="table table-sm table-hover align-middle mb-0" id="com-tab-chefias">
+            <thead class="table-light" style="position: sticky; top: 0;"><tr><th>Lotação</th><th>Chefias no CNES</th><th style="min-width: 300px;">E-mail digitado</th><th>Usa</th></tr></thead>
+            <tbody>${linhas || '<tr><td colspan="4" class="text-center text-muted">Nenhuma lotação com chefia.</td></tr>'}</tbody></table></div>`);
+      })
+      .withFailureHandler(e => alvo.innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`)
+      .getChefiasComunicacao();
+  }
+
+  salvarChefia(i) {
+    const l = this.chefias[i], email = this.el('com-chefia-' + i).value.trim();
+    google.script.run.withSuccessHandler(() => this.carregarChefias()).withFailureHandler(e => alert('Não foi salvo: ' + e.message))
+      .salvarEmailChefia(l.lotacao, 'Chefia', email);
+  }
+
+  // ============================================================ CONFIGURAÇÕES
+  carregarConfig() {
+    const alvo = this.el('com-config-conteudo');
+    alvo.innerHTML = this.carregando('Carregando...');
+    google.script.run
+      .withSuccessHandler(c => {
+        alvo.innerHTML = `<div class="row g-3"><div class="col-lg-7">${this.card('<i class="bi bi-gear me-1"></i>Remetente dos e-mails', `
+          <label class="form-label small fw-bold mb-1">Nome que aparece como remetente</label>
+          <input type="text" class="form-control form-control-sm mb-3" id="com-cfg-nome" value="${esc(c.nomeRemetente)}">
+          <label class="form-label small fw-bold mb-1">Responder para (e-mail comum das unidades)</label>
+          <input type="email" class="form-control form-control-sm mb-1" id="com-cfg-resp" value="${esc(c.responderPara)}" placeholder="ex.: gestaodepessoas@...">
+          <div class="small text-muted mb-3">Quando a chefia clicar em "Responder", a resposta vai para este endereço. Deixe vazio para responder à conta que envia.</div>
+          <button class="btn btn-primary btn-sm" onclick="App.comunicacoes.salvarConfig()"><i class="bi bi-check2 me-1"></i>Salvar</button> <small class="text-muted" id="com-cfg-status"></small>`)}</div>
+          <div class="col-lg-5">${this.card('<i class="bi bi-info-circle me-1"></i>Situação', `
+            <div class="small mb-2"><b>Conta que envia hoje:</b> ${esc(c.contaQueEnvia)}</div>
+            <div class="small mb-3"><b>E-mails que ainda podem ser enviados hoje:</b> ${this.n(c.cotaRestante)}</div>
+            <div class="form-check form-switch mb-1"><input class="form-check-input" type="checkbox" disabled><label class="form-check-label small fw-bold">Envio automático</label></div>
+            <div class="small text-muted">Disponível quando o app passar para a <b>conta institucional comum</b> (o remetente passa a ser o e-mail comum e os avisos podem sair sozinhos, sem clique). Até lá, os envios são feitos pelo Plano de Ação de cada relatório.</div>`)}</div></div>`;
+      })
+      .withFailureHandler(e => alvo.innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`)
+      .getConfigComunicacoes();
+  }
+
+  salvarConfig() {
+    const st = this.el('com-cfg-status'); st.innerText = 'Salvando...';
+    google.script.run
+      .withSuccessHandler(() => st.innerText = 'Salvo.')
+      .withFailureHandler(e => { st.innerText = ''; alert('Não foi salvo: ' + e.message); })
+      .salvarConfigComunicacoes({ nomeRemetente: this.el('com-cfg-nome').value, responderPara: this.el('com-cfg-resp').value });
+  }
+}
+</script>

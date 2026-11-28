@@ -1,0 +1,377 @@
+<!--
+  ============================================================================
+  DIVGP › Registros Manuais — TELA (roda no navegador)
+  ============================================================================
+  ModuloRegistros → #dashboard-conteudo. Painel · Dados · Plano Auto (avisos às chefias) · Plano de Auditoria (reunião, SEI, observações, feito — salvo). Servidor: DIVGP_RegistrosManuais_Servidor.gs.
+  Mapa completo do projeto: ARQUITETURA.md
+-->
+<script>
+// ============================================================================
+// REGISTROS MANUAIS DE PONTO — Painel · Dados · Plano Auto · Plano de Auditoria (sobre PainelBase)
+// Dados: getPainelRegistros(filtros) · Plano de Ação: getAcoesRegistros / salvarAcaoRegistros
+// ============================================================================
+const REG_COR_FAIXA = { 'Top 1–10': '--hub-vermelho', 'Top 11–20': '--hub-laranja', 'Top 21–30': '--hub-amarelo', 'Demais': '--hub-cat-outros' };
+const REG_MESES = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+
+class ModuloRegistros extends PainelBase {
+  constructor() {
+    super();
+    this.container = document.getElementById('dashboard-conteudo');
+    this.filtros = { mes: '', lotacao: 'Todos', cargo: 'Todos' };
+    this.p = null;
+    this.montado = false;
+  }
+
+  rotMes(m) { if (!m || m === 'Todos') return 'todos os meses'; const [a, n] = m.split('-'); return REG_MESES.at(Number(n) - 1) + '/' + a; }
+  badgeFaixa(f) {
+    const estilo = f === 'Top 1–10' ? 'bg-danger' : f === 'Top 11–20' ? 'text-white' : f === 'Top 21–30' ? 'bg-warning text-dark' : 'bg-secondary';
+    return `<span class="badge ${estilo}" ${f === 'Top 11–20' ? `style="background:${corHub('--hub-laranja')}"` : ''}>${esc(f)}</span>`;
+  }
+
+  // ---------------------------------------------------------------- esqueleto
+  montar() {
+    this.container.innerHTML = `
+      <div class="row g-2 mb-3 p-3 bg-white shadow-sm rounded-3 border mx-0">
+        <div class="col-md-3"><label class="form-label fw-bold small text-muted mb-1">Mês</label><select id="filtroRegMes" class="form-select form-select-sm"></select></div>
+        <div class="col-md-4"><label class="form-label fw-bold small text-muted mb-1">Unidade</label><select id="filtroRegLotacao" class="form-select form-select-sm"></select></div>
+        <div class="col-md-3"><label class="form-label fw-bold small text-muted mb-1">Cargo</label><select id="filtroRegCargo" class="form-select form-select-sm"></select></div>
+        <div class="col-md-2 d-flex align-items-end"><button class="btn btn-sm btn-outline-secondary w-100" onclick="App.registros.limparFiltros()"><i class="bi bi-x-circle me-1"></i>Limpar filtros</button></div>
+      </div>
+      <ul class="nav nav-tabs mb-3" role="tablist">
+        <li class="nav-item"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#reg-painel" type="button"><i class="bi bi-bar-chart-fill me-1"></i>Painel</button></li>
+        <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#reg-dados" type="button"><i class="bi bi-people me-1"></i>Dados</button></li>
+        <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#reg-aoc" type="button"><i class="bi bi-bullseye me-1"></i>Meta AOC</button></li>
+        <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#reg-acoes" type="button"><i class="bi bi-envelope me-1"></i>Plano Auto</button></li>
+        <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#reg-auditoria" type="button"><i class="bi bi-clipboard-check me-1"></i>Plano de Auditoria</button></li>
+      </ul>
+      <div class="tab-content pb-5">
+        <div class="tab-pane fade show active" id="reg-painel"></div>
+        <div class="tab-pane fade" id="reg-dados"></div>
+        <div class="tab-pane fade" id="reg-aoc"></div>
+        <div class="tab-pane fade" id="reg-acoes"></div>
+        <div class="tab-pane fade" id="reg-auditoria"></div>
+      </div>`;
+    [['filtroRegMes', 'mes'], ['filtroRegLotacao', 'lotacao'], ['filtroRegCargo', 'cargo']]
+      .forEach(([id, campo]) => this.el(id).addEventListener('change', e => { this.filtros[campo] = e.target.value; this.carregar(); }));
+    this.montado = true;
+  }
+
+  load() {
+    if (!this.montado) this.montar();
+    this.carregar();
+  }
+
+  carregar() {
+    ['reg-painel', 'reg-dados', 'reg-acoes', 'reg-auditoria'].forEach(id => this.el(id).innerHTML = this.carregando('Calculando...'));
+    google.script.run
+      .withSuccessHandler(p => {
+        if (!p) { this.el('reg-painel').innerHTML = '<div class="alert alert-info">Nenhum dado de ponto encontrado. Coloque o CSV do mês na pasta e clique em Sincronizar.</div>'; this.el('reg-dados').innerHTML = ''; this.el('reg-acoes').innerHTML = ''; this.el('reg-auditoria').innerHTML = ''; return; }
+        this.p = p;
+        this.preencherFiltros();
+        this.destruirGraficos();
+        this.renderPainel(); this.renderDados(); this.renderAcoes();
+        (App.metaAoc || (App.metaAoc = new ModuloMetaAoc())).carregarEm('reg-aoc', { mes: p.mesSel === 'Todos' ? '' : p.mesSel, lotacao: this.filtros.lotacao });
+      })
+      .withFailureHandler(e => this.el('reg-painel').innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`)
+      .getPainelRegistros(this.filtros);
+  }
+
+  preencherFiltros() {
+    const p = this.p;
+    const sMes = this.el('filtroRegMes');
+    sMes.innerHTML = p.meses.slice().reverse().map(m => `<option value="${esc(m)}">${esc(this.rotMes(m))}</option>`).join('') + '<option value="Todos">Todos os meses</option>';
+    sMes.value = p.mesSel;
+    const sLot = this.el('filtroRegLotacao');
+    sLot.innerHTML = '<option value="Todos">Todas as unidades</option>' + p.opcoes.lotacoes.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+    sLot.value = this.filtros.lotacao;
+    const sCar = this.el('filtroRegCargo');
+    sCar.innerHTML = '<option value="Todos">Todos os cargos</option>' + p.opcoes.cargos.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+    sCar.value = this.filtros.cargo;
+  }
+
+  limparFiltros() { this.filtros = { mes: '', lotacao: 'Todos', cargo: 'Todos' }; this.carregar(); }
+  filtrarUnidade(nome) { this.filtros.lotacao = nome; this.carregar(); }
+
+  // ============================================================ PAINEL
+  renderPainel() {
+    const p = this.p, k = p.kpis, mes = this.rotMes(p.mesSel);
+    let variacao = p.mesSel === 'Todos' ? `soma de ${p.meses.length} meses` : 'primeiro mês da série';
+    if (k.totalAnterior) {
+      const v = Math.round((k.manual - k.totalAnterior) / k.totalAnterior * 100);
+      variacao = `<span class="${v > 0 ? 'text-danger' : 'text-success'} fw-bold">${v > 0 ? '▲' : '▼'} ${Math.abs(v)}%</span> em relação a ${this.rotMes(p.mesAnterior)} (${this.n(k.totalAnterior)})`;
+    }
+    const janela = p.janela.length ? `${this.rotMes(p.janela[0])} a ${this.rotMes(p.janela[p.janela.length - 1])}` : '';
+    const contaFaixa = f => p.unidades.filter(u => u.faixa === f).length;
+    const legenda = p.faixas.map(f => `<span class="d-inline-flex align-items-center me-3"><span style="display:inline-block;width:12px;height:12px;border-radius:2px;background:${corHub(REG_COR_FAIXA[f])}" class="me-1"></span>${esc(f)} (${contaFaixa(f)})</span>`).join('');
+
+    this.el('reg-painel').innerHTML = `
+      <div class="small text-muted mb-2">Mês analisado: <b>${mes}</b> · cada mês entra com o arquivo do ponto incluído na pasta</div>
+      <div class="row g-3 mb-3">
+        ${this.kpi('Registros manuais', this.n(k.manual), variacao, k.totalAnterior && k.manual > k.totalAnterior)}
+        ${this.kpi('Pessoas com ajuste manual', this.n(k.pessoas), 'tiveram pelo menos 1 ajuste manual no ponto')}
+        ${this.kpi('Peso do ajuste manual', this.pct(k.pesoManual), 'de cada 100 marcações dessas pessoas, quantas foram ajuste manual (o resto foi no relógio)')}
+        ${this.kpi('Reincidentes', this.n(k.reincidentes), janela ? `com ajuste manual em ${p.mesesReincidencia} meses seguidos (${janela})` : `precisa de ${p.mesesReincidencia} meses de dados`, k.reincidentes > 0)}
+      </div>
+      <div class="small mb-3"><i class="bi bi-bullseye me-1 text-success"></i>Meta do AOC (5% de ajuste manual) e previsão: aba <a href="javascript:void(0)" onclick="document.querySelector('[data-bs-target=&quot;#reg-aoc&quot;]').click()">Meta AOC</a>.</div>
+      <div class="row g-3 mb-3">
+        ${this.pergunta('Quais unidades mais registram?', `Todas as unidades, da que mais registra para a que menos, no mês analisado. Clique numa barra para ver só aquela unidade.<div class="mt-1">${legenda}</div>`,
+          `<div style="max-height: 460px; overflow-y: auto; overflow-x: hidden;"><div style="position: relative; height: ${Math.max(300, p.unidades.length * 22)}px;"><canvas id="reg-g-unidades"></canvas></div></div>`, 'col-lg-7')}
+        ${this.pergunta('Como evoluiu?', 'Total de registros manuais por mês, com todos os meses incluídos até agora. Respeita os filtros de unidade e cargo.', this.canvas('reg-g-evolucao', 460), 'col-lg-5')}
+      </div>
+      <div class="row g-3">
+        ${this.pergunta('Quais cargos?', 'Registros manuais por cargo no mês analisado.', this.canvas('reg-g-cargos', 320), 'col-12')}
+      </div>`;
+
+    // Unidades com cor por faixa
+    const u = p.unidades;
+    this.grafico('reg-g-unidades', {
+      type: 'bar',
+      data: { labels: u.map(x => `${x.posicao}º ${x.nome}`), datasets: [{ label: 'Registros manuais', data: u.map(x => x.total), backgroundColor: u.map(x => corHub(REG_COR_FAIXA[x.faixa])), borderRadius: 3 }] },
+      options: { indexAxis: 'y', scales: { x: { grid: this.grade(), ticks: { precision: 0 } }, y: { grid: { display: false }, ticks: { autoSkip: false, font: { size: 10 }, callback: function (v) { const t = this.getLabelForValue(v); return t.length > 40 ? t.slice(0, 39) + '…' : t; } } } },
+        plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => `${u[c.dataIndex].faixa} · ${this.n(u[c.dataIndex].total)} registros · ${this.n(u[c.dataIndex].pessoas)} pessoas` } } },
+        onClick: (e, els) => { if (els.length) this.filtrarUnidade(u[els[0].index].nome); },
+        onHover: (e, els) => { e.native.target.style.cursor = els.length ? 'pointer' : 'default'; } }
+    });
+
+    // Evolução mensal
+    const ev = p.evolucao;
+    this.grafico('reg-g-evolucao', {
+      type: 'line',
+      data: { labels: ev.map(e => this.rotMes(e.mes)), datasets: [{ label: 'Registros manuais', data: ev.map(e => e.manual), borderColor: corHub('--hub-azul'), backgroundColor: corHub('--hub-azul', 0.1), fill: true, borderWidth: 2, pointRadius: ev.map(e => e.mes === p.mesSel ? 6 : 4), tension: 0.2 }] },
+      options: { scales: { x: { grid: { display: false } }, y: { grid: this.grade(), beginAtZero: true, ticks: { precision: 0 } } }, plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => `${this.n(ev[c.dataIndex].manual)} registros · ${this.n(ev[c.dataIndex].pessoas)} pessoas` } } } }
+    });
+
+    this.barras('reg-g-cargos', p.cargos, { max: 15, rotulo: 'Registros manuais', cor: '--hub-cat-3' });
+  }
+
+  // ============================================================ DADOS
+  renderDados() {
+    const p = this.p, mes = this.rotMes(p.mesSel), meses = p.meses;
+    const tabela = (id, cab, linhas) => `<div style="max-height: 420px; overflow:auto;"><table class="table table-sm table-hover mb-0 align-middle small" id="${id}">
+      <thead class="table-light" style="position: sticky; top: 0;"><tr>${cab.map(c => `<th class="${c.d ? 'text-end' : ''}">${c.t}</th>`).join('')}</tr></thead><tbody>${linhas}</tbody></table></div>`;
+    const busca = id => `<input type="search" class="form-control form-control-sm mb-2" style="max-width: 320px;" placeholder="Buscar..." oninput="PainelBase.filtrar('${id}', this.value)">`;
+    const copiar = id => `<button class="btn btn-sm btn-light" onclick="Exportador.copiarTabelaSimples('${id}')"><i class="bi bi-clipboard me-1"></i>Copiar</button>`;
+
+    this.el('reg-dados').innerHTML = `
+      <div class="row g-3 mb-4"><div class="col-12">${this.card(`Ranking de pessoas — quem mais registra (${mes})`, '<div id="reg-lista-pessoas"></div>',
+        `<button class="btn btn-sm btn-light" onclick="App.registros.soReincidentes(this)"><i class="bi bi-funnel me-1"></i>Só reincidentes</button>`)}</div></div>
+      <div class="row g-3 mb-4"><div class="col-12">${this.card(`Reincidentes por unidade — ajuste manual em ${p.mesesReincidencia} meses seguidos${p.janela.length ? ` (${this.rotMes(p.janela[0])} a ${this.rotMes(p.janela[p.janela.length - 1])})` : ''}`,
+        this.blocoReincidentes(), p.reincidentesPorUnidade.length ? `<button class="btn btn-sm btn-light" onclick="App.registros.copiarReincidentes()"><i class="bi bi-clipboard me-1"></i>Copiar todos</button>` : '')}</div></div>
+      <div class="row g-3 mb-4"><div class="col-12">${this.card('Evolução mensal por unidade e cargo', busca('reg-tab-pivot') + tabela('reg-tab-pivot',
+        [{ t: 'Unidade' }, { t: 'Cargo' }].concat(meses.map(m => ({ t: this.rotMes(m), d: 1 })), [{ t: 'Total', d: 1 }]),
+        p.pivot.map(l => `<tr><td>${esc(l.lotacao)}</td><td>${esc(l.cargo)}</td>${meses.map(m => `<td class="text-end">${l.porMes[m] || '–'}</td>`).join('')}<td class="text-end fw-bold">${this.n(l.total)}</td></tr>`).join('')), copiar('reg-tab-pivot'))}</div></div>
+      <div class="row g-3 mb-4"><div class="col-lg-6">${this.card(`Resumo por cargo (${mes})`, tabela('reg-tab-cargos', [{ t: 'Cargo' }, { t: 'Pessoas', d: 1 }, { t: 'Registros manuais', d: 1 }],
+        p.cargos.map(c => `<tr><td>${esc(c.nome)}</td><td class="text-end">${this.n(c.pessoas)}</td><td class="text-end fw-bold">${this.n(c.total)}</td></tr>`).join('')), copiar('reg-tab-cargos'))}</div>
+        <div class="col-lg-6">${this.card(`Detalhamento por unidade (${mes}) — clique para expandir`, `<div style="max-height: 460px; overflow:auto;">${this.acordeaoUnidades()}</div>`)}</div></div>`;
+
+    this.lista('reg-lista-pessoas', 'reg-tab-pessoas', [
+      { campo: 'posicao', titulo: '#', alinhar: 'dir' },
+      { campo: 'nome', titulo: 'Nome', formato: (v, l) => esc(v) + (l.reincidente ? ' <span class="badge bg-danger" title="ajuste manual em meses seguidos">reincidente</span>' : '') },
+      { campo: 'matricula', titulo: 'Matrícula' }, { campo: 'cargo', titulo: 'Cargo' }, { campo: 'lotacao', titulo: 'Unidade' },
+      { campo: 'faixa', titulo: 'Faixa da unidade', formato: v => this.badgeFaixa(v) },
+      { campo: 'manual', titulo: 'Registros manuais', alinhar: 'dir', formato: v => `<b>${this.n(v)}</b>` },
+      { campo: 'mesesComManual', titulo: `Meses com ajuste (de ${meses.length})`, alinhar: 'dir' }
+    ], p.pessoas.map((x, i) => Object.assign({ posicao: i + 1 }, x)), 'Ninguém com registro manual nesse filtro.');
+  }
+
+  // Unidades ordenadas pela quantidade de reincidentes; cada uma expande com as pessoas e os ajustes mês a mês
+  blocoReincidentes() {
+    const p = this.p, ru = p.reincidentesPorUnidade, jan = p.janela;
+    if (!jan.length) return this.semDados(`São necessários ${p.mesesReincidencia} meses de dados para identificar reincidentes.`);
+    if (!ru.length) return this.semDados('Nenhum reincidente nesse filtro.');
+    const cab = `<tr><th>Unidade</th><th>Nome</th><th>Matrícula</th><th>Cargo</th>${jan.map(m => `<th class="text-end">${this.rotMes(m)}</th>`).join('')}<th class="text-end">Total</th></tr>`;
+    const linhas = u => u.pessoas.map(x => `<tr><td>${esc(u.nome)}</td><td>${esc(x.nome)}</td><td>${esc(x.matricula)}</td><td>${esc(x.cargo)}</td>${x.porMes.map(v => `<td class="text-end">${v}</td>`).join('')}<td class="text-end fw-bold">${this.n(x.total)}</td></tr>`).join('');
+    return `<div class="small mb-2"><b>Como ler:</b> unidades com mais pessoas reincidentes primeiro. Clique na unidade para ver quem são e quantos ajustes cada um fez em cada mês.</div>
+      <div style="max-height: 520px; overflow:auto;"><div class="accordion accordion-flush" id="reg-reinc">` + ru.map((u, i) => `
+        <div class="accordion-item border mb-1 rounded">
+          <h2 class="accordion-header"><button class="accordion-button collapsed py-2" type="button" data-bs-toggle="collapse" data-bs-target="#reg-reinc-${i}">
+            <div class="d-flex justify-content-between w-100 me-3 align-items-center gap-2"><span><b>${i + 1}º</b> ${esc(u.nome)}</span>
+            <span class="text-nowrap"><span class="badge bg-danger">${u.qtd} ${u.qtd === 1 ? 'reincidente' : 'reincidentes'}</span> <span class="badge bg-light text-dark border">${this.n(u.total)} ajustes nos ${jan.length} meses</span></span></div>
+          </button></h2>
+          <div id="reg-reinc-${i}" class="accordion-collapse collapse" data-bs-parent="#reg-reinc"><div class="accordion-body p-0">
+            <div class="d-flex justify-content-end p-2 bg-light border-bottom"><button class="btn btn-sm btn-outline-secondary" onclick="Exportador.copiarTabelaSimples('reg-reinc-tab-${i}')"><i class="bi bi-clipboard me-1"></i>Copiar</button></div>
+            <table id="reg-reinc-tab-${i}" class="table table-sm table-hover mb-0 small"><thead class="table-light">${cab}</thead><tbody>${linhas(u)}</tbody></table>
+          </div></div>
+        </div>`).join('') + `</div></div>
+      <table id="reg-reinc-todos" class="d-none"><thead>${cab}</thead><tbody>${ru.map(linhas).join('')}</tbody></table>`;
+  }
+
+  copiarReincidentes() {
+    const clone = this.el('reg-reinc-todos').cloneNode(true);
+    clone.classList.remove('d-none'); clone.removeAttribute('id');
+    Exportador.executarCopia(clone, 'Reincidentes copiados com sucesso!');
+  }
+
+  soReincidentes(btn) {
+    const campo = document.querySelector('#reg-lista-pessoas input[type=search]');
+    if (!campo) return;
+    const ativo = campo.value !== 'reincidente';
+    campo.value = ativo ? 'reincidente' : '';
+    PainelBase.filtrar('reg-tab-pessoas', campo.value);
+    btn.innerHTML = ativo ? '<i class="bi bi-x-circle me-1"></i>Mostrar todos' : '<i class="bi bi-funnel me-1"></i>Só reincidentes';
+  }
+
+  acordeaoUnidades() {
+    if (!this.p.detalhe.length) return this.semDados();
+    return '<div class="accordion accordion-flush" id="reg-acordeao">' + this.p.detalhe.map((u, i) => `
+      <div class="accordion-item border mb-1 rounded">
+        <h2 class="accordion-header"><button class="accordion-button collapsed py-2" type="button" data-bs-toggle="collapse" data-bs-target="#reg-un-${i}">
+          <div class="d-flex justify-content-between w-100 me-3 align-items-center gap-2"><span><b>${i + 1}º</b> ${esc(u.nome)}</span><span class="text-nowrap">${this.badgeFaixa(u.faixa)} <span class="badge bg-light text-dark border">${this.n(u.total)} manuais</span></span></div>
+        </button></h2>
+        <div id="reg-un-${i}" class="accordion-collapse collapse" data-bs-parent="#reg-acordeao"><div class="accordion-body p-0">
+          <div class="d-flex justify-content-end p-2 bg-light border-bottom"><button class="btn btn-sm btn-outline-secondary" onclick="Exportador.copiarTabelaSimples('reg-un-tab-${i}')"><i class="bi bi-clipboard me-1"></i>Copiar</button></div>
+          <table id="reg-un-tab-${i}" class="table table-sm table-hover mb-0 small"><thead class="table-light"><tr><th>Unidade</th><th>Nome</th><th>Matrícula</th><th>Cargo</th><th class="text-end">Manuais</th></tr></thead>
+          <tbody>${u.pessoas.map(x => `<tr><td>${esc(u.nome)}</td><td>${esc(x.nome)}</td><td>${esc(x.matricula)}</td><td>${esc(x.cargo)}</td><td class="text-end fw-bold">${this.n(x.manual)}</td></tr>`).join('')}</tbody></table>
+        </div></div>
+      </div>`).join('') + '</div>';
+  }
+
+  // ============================================================ PLANO DE AÇÃO (salvo na planilha)
+  // Plano de Ação: UMA tabela por unidade = aviso à chefia (automático: registra a data do envio) + tratativas (reunião, SEI, observações, feito)
+  renderAcoes() {
+    const p = this.p, periodo = p.mesSel;
+    if (HubAcesso.ctx && HubAcesso.ctx.restrito) {   // chefes de unidade/divisão: sem avisos nem auditoria (são da DIVGP)
+      document.querySelectorAll('#dashboard-conteudo [data-bs-target="#reg-acoes"], #dashboard-conteudo [data-bs-target="#reg-auditoria"]').forEach(b => b.parentElement.classList.add('d-none'));
+      this.el('reg-acoes').innerHTML = this.el('reg-auditoria').innerHTML = '';
+      return;
+    }
+    this.el('reg-acoes').innerHTML = this.carregando('Carregando o plano de ação...'); this.el('reg-auditoria').innerHTML = this.carregando('Carregando...');
+    this.av = null;
+    google.script.run
+      .withSuccessHandler(salvas => {
+        if (this.p !== p) return; // filtro mudou enquanto carregava
+        this.salvas = salvas;
+        if (periodo === 'Todos') { this.renderPlano(); return; }
+        google.script.run.withSuccessHandler(r => { if (this.p !== p) return; this.av = r; this.renderPlano(); })
+          .withFailureHandler(e => { this.avErro = e.message; this.renderPlano(); }).getAvisosRegistros(periodo);
+      })
+      .withFailureHandler(e => { this.el('reg-acoes').innerHTML = this.el('reg-auditoria').innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`; })
+      .getAcoesRegistros(periodo);
+  }
+
+  // Duas abas (D69): Plano Auto = avisos às chefias (envio e data registrados sozinhos) · Plano de Auditoria = processos (reunião, SEI, observações, feito)
+  renderPlano() {
+    const p = this.p, periodo = p.mesSel, salvas = this.salvas || {}, r = this.av;
+    const avPor = {}; (r ? r.avisos : []).forEach((a, i) => avPor[a.lotacao] = { a, i });
+    const rotP = { 1: '<span class="badge bg-danger">reincidentes</span>', 2: '<span class="badge bg-warning text-dark">Top 10</span>', 3: '<span class="badge bg-light text-dark border">demais</span>' };
+    const ordem = p.unidades.slice().sort((x, y) => { const ax = avPor[x.nome], ay = avPor[y.nome];
+      return (ax ? ax.a.prioridade : 9) - (ay ? ay.a.prioridade : 9) || (ay ? ay.a.reincidentes : 0) - (ax ? ax.a.reincidentes : 0) || x.posicao - y.posicao; });
+    const dataAviso = a => a && a.enviadoEm ? new Date(a.enviadoEm).toLocaleDateString('pt-BR') : '';
+    let avisadas = 0, comSei = 0, feitas = 0;
+    ordem.forEach(u => { const a = avPor[u.nome] && avPor[u.nome].a, s = salvas[u.nome] || {}; if (a && a.enviadoEm) avisadas++; if (s.processoSEI) comSei++; if (s.concluido) feitas++; });
+    const prioridade = u => { const a = avPor[u.nome] && avPor[u.nome].a; return `${a ? rotP[a.prioridade] : ''}<div class="small text-muted text-nowrap">${u.posicao}º ${this.badgeFaixa(u.faixa)}</div>`; };
+
+    // ---------- Plano Auto
+    const linhasAuto = ordem.map(u => {
+      const av = avPor[u.nome], a = av && av.a;
+      const aviso = !a ? '<span class="text-muted small">—</span>' : `<div class="small text-nowrap">${a.semEmail ? '<span class="text-danger" title="cadastre o e-mail da unidade no organograma ou o chefe na lista">sem e-mail</span>'
+          : a.enviadoEm ? `<span class="text-success"><i class="bi bi-check2-circle"></i> ${dataAviso(a)}</span>` : '<span class="text-muted">pendente</span>'}</div>`;
+      const botoes = !a ? '' : `<button class="btn btn-sm btn-light border py-0" onclick="App.registros.previaAviso(${av.i})" title="Ver o e-mail"><i class="bi bi-eye"></i></button>
+          ${a.reincidentes ? `<button class="btn btn-sm btn-light border py-0" onclick="App.registros.minutaAviso(${av.i})" title="Minuta SEI"><i class="bi bi-file-earmark-text"></i></button>` : ''}
+          ${!a.semEmail ? `<button class="btn btn-sm ${a.enviadoEm ? 'btn-outline-secondary' : 'btn-primary'} py-0" onclick="App.registros.enviarAviso(${av.i}, ${!!a.enviadoEm})">${a.enviadoEm ? 'Reenviar' : 'Enviar'}</button>` : ''}`;
+      return `<tr><td>${prioridade(u)}</td>
+        <td class="fw-bold">${esc(u.nome)}</td><td class="text-end text-danger fw-bold">${this.n(u.total)}</td><td class="text-end">${a && a.reincidentes ? a.reincidentes : '—'}</td>
+        <td class="small">${a ? esc(a.destinatarios || '') : ''}</td><td>${aviso}</td><td class="text-nowrap">${botoes}</td></tr>`;
+    }).join('');
+    const pend = r ? r.avisos.filter(a => !a.enviadoEm && !a.semEmail).length : 0;
+    this.el('reg-acoes').innerHTML = `
+      <div class="card shadow-sm rounded-3"><div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <h6 class="mb-0">Avisos às chefias — ${this.rotMes(periodo)}</h6>
+        ${pend ? `<button class="btn btn-sm btn-light" id="reg-btn-todos" onclick="App.registros.enviarTodosAvisos()"><i class="bi bi-send me-1"></i>Enviar avisos pendentes (${pend})</button>` : ''}</div>
+        <div class="card-body">
+          <div class="d-flex flex-wrap gap-3 mb-2 small"><span><b>${avisadas}</b> de ${p.unidades.length} unidades avisadas</span>${r ? `<span class="text-muted">Cota restante hoje: ${r.cota} e-mails (10 reservados para links de acesso)</span>` : ''}</div>
+          <div class="small mb-2"><b>O que fazer:</b> no <b>dia 20</b>, confira a prévia (<i class="bi bi-eye"></i>) e envie — a data do envio é registrada sozinha e aparece no Plano de Auditoria. Ordem: reincidentes → Top 10 → demais. Unidade com reincidentes: gere a minuta SEI (<i class="bi bi-file-earmark-text"></i>).</div>
+          ${this.avErro ? `<div class="alert alert-warning small py-1">Avisos indisponíveis: ${esc(this.avErro)}</div>` : ''}
+          ${periodo === 'Todos' ? '<div class="alert alert-light border small py-1">Escolha um mês para enviar avisos.</div>' : ''}
+          <div style="max-height: 640px; overflow:auto;"><table class="table table-hover table-sm mb-0 align-middle small">
+            <thead class="table-light" style="position: sticky; top: 0;"><tr><th style="width: 110px;">Prioridade</th><th>Unidade</th><th class="text-end">Manuais</th><th class="text-end">Reincid.</th><th>Para</th><th>Aviso</th><th></th></tr></thead>
+            <tbody>${linhasAuto || '<tr><td colspan="7" class="text-center text-muted">Nenhuma unidade nesse filtro.</td></tr>'}</tbody>
+          </table></div>
+        </div></div>`;
+
+    // ---------- Plano de Auditoria (processos)
+    const linhasAud = ordem.map(u => {
+      const s = salvas[u.nome] || {}, a = avPor[u.nome] && avPor[u.nome].a;
+      return `<tr data-lotacao="${esc(u.nome)}">
+        <td>${prioridade(u)}</td><td class="fw-bold">${esc(u.nome)}</td><td class="text-end text-danger fw-bold">${this.n(u.total)}</td>
+        <td class="small" data-texto="${a ? (a.enviadoEm ? 'enviado em ' + dataAviso(a) : 'pendente') : '-'}">${a ? (a.enviadoEm ? '<span class="text-success">' + dataAviso(a) + '</span>' : '<span class="text-muted">pendente</span>') : '—'}</td>
+        <td><input type="date" class="form-control form-control-sm reg-acao" data-campo="dataReuniao" value="${esc(s.dataReuniao || '')}"></td>
+        <td><input type="text" class="form-control form-control-sm reg-acao" data-campo="processoSEI" placeholder="23106.000.../2026-11" value="${esc(s.processoSEI || '')}"></td>
+        <td><input type="text" class="form-control form-control-sm reg-acao" data-campo="observacao" placeholder="Tratativas..." value="${esc(s.observacao || '')}"></td>
+        <td class="text-center"><input class="form-check-input reg-acao" data-campo="concluido" type="checkbox" style="transform: scale(1.3);" ${s.concluido ? 'checked' : ''}></td></tr>`;
+    }).join('');
+    this.el('reg-auditoria').innerHTML = `
+      <div class="card shadow-sm rounded-3"><div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <h6 class="mb-0">Reuniões e processos por unidade — ${this.rotMes(periodo)}</h6>
+        <div class="d-flex align-items-center gap-2"><small class="text-white-50" id="reg-acao-status">salvo automaticamente</small>
+          <button class="btn btn-sm btn-light" onclick="Exportador.copiarTabelaComInputs('reg-tab-acoes')"><i class="bi bi-clipboard me-1"></i>Copiar para Word</button></div></div>
+        <div class="card-body">
+          <div class="d-flex flex-wrap gap-3 mb-2 small"><span><b>${avisadas}</b> avisadas</span><span><b>${comSei}</b> com processo SEI</span><span><b>${feitas}</b> concluídas</span></div>
+          <div class="small mb-2"><b>O que fazer:</b> comece pelas unidades com <b>reincidentes</b> e <b>Top 1–10</b>. Registre a reunião com a chefia, o processo SEI (quando houver) e as tratativas; marque <b>Feito</b> ao concluir. Tudo fica salvo para este mês.</div>
+          <div style="max-height: 640px; overflow:auto;"><table id="reg-tab-acoes" class="table table-hover table-bordered mb-0 align-middle small">
+            <thead class="table-light" style="position: sticky; top: 0;"><tr><th style="width: 110px;">Prioridade</th><th>Unidade</th><th class="text-end" style="width: 70px;">Manuais</th><th style="width: 100px;">Aviso</th><th style="width: 140px;">Data da reunião</th><th style="width: 180px;">Processo SEI</th><th>Observações</th><th class="text-center" style="width: 55px;">Feito</th></tr></thead>
+            <tbody>${linhasAud || '<tr><td colspan="8" class="text-center text-muted">Nenhuma unidade nesse filtro.</td></tr>'}</tbody>
+          </table></div>
+        </div></div>`;
+    this.el('reg-tab-acoes').addEventListener('change', e => { if (e.target.classList.contains('reg-acao')) this.salvarLinha(e.target.closest('tr'), periodo); });
+  }
+
+  salvarLinha(tr, periodo) {
+    const item = { periodo, lotacao: tr.dataset.lotacao };
+    tr.querySelectorAll('.reg-acao').forEach(c => item[c.dataset.campo] = c.type === 'checkbox' ? c.checked : c.value);
+    const st = this.el('reg-acao-status');
+    if (st) st.innerText = 'salvando...';
+    google.script.run
+      .withSuccessHandler(() => { if (st) st.innerText = 'salvo às ' + new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); })
+      .withFailureHandler(e => { if (st) st.innerText = 'erro ao salvar'; alert('Não foi possível salvar: ' + e.message); })
+      .salvarAcaoRegistros(item);
+  }
+
+  // ============================================================ Avisos às chefias (1 e-mail por unidade; envio no dia 20)
+  renderAvisos() { this.renderPlano(); }
+  modalAviso(titulo, corpo, rodape) {
+    if (!this.el('reg-modal')) document.body.insertAdjacentHTML('beforeend', `<div class="modal fade" id="reg-modal" tabindex="-1"><div class="modal-dialog modal-lg modal-dialog-scrollable"><div class="modal-content"><div class="modal-header"><h6 class="modal-title" id="reg-modal-titulo"></h6><button class="btn-close" data-bs-dismiss="modal"></button></div><div class="modal-body" id="reg-modal-corpo"></div><div class="modal-footer" id="reg-modal-rodape"></div></div></div></div>`);
+    this.el('reg-modal-titulo').innerText = titulo; this.el('reg-modal-corpo').innerHTML = corpo; this.el('reg-modal-rodape').innerHTML = rodape || '<button class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Fechar</button>';
+    bootstrap.Modal.getOrCreateInstance(this.el('reg-modal')).show();
+  }
+  previaAviso(i) {
+    const a = this.av.avisos[i];
+    this.modalAviso('Prévia — ' + a.lotacao, this.carregando('Montando o e-mail...'));
+    google.script.run.withSuccessHandler(p => {
+      this.el('reg-modal-corpo').innerHTML = `<div class="small mb-2"><b>Para:</b> ${esc(p.para || '—')}<br><b>De:</b> ${esc(p.de)}${p.responderPara ? ' · <b>Responder para:</b> ' + esc(p.responderPara) : ''}<br><b>Assunto:</b> ${esc(p.assunto)}</div><div class="border rounded p-2 bg-white">${p.html}</div>`;
+      if (!a.semEmail) this.el('reg-modal-rodape').innerHTML = `<button class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Fechar</button><button class="btn btn-primary btn-sm" onclick="App.registros.enviarAviso(${i}, ${!!a.enviadoEm})">${a.enviadoEm ? 'Reenviar' : 'Enviar'}</button>`;
+    }).withFailureHandler(e => this.el('reg-modal-corpo').innerHTML = `<div class="alert alert-danger">${esc(e.message)}</div>`).previaEmailRegistros(this.av.mes, a.lotacao);
+  }
+  minutaAviso(i) {
+    const a = this.av.avisos[i];
+    this.modalAviso('Minuta SEI — ' + a.lotacao, this.carregando('Montando a minuta...'));
+    google.script.run.withSuccessHandler(m => {
+      this.el('reg-modal-corpo').innerHTML = `<div class="small mb-1"><b>Assunto:</b> ${esc(m.assunto)}</div><textarea class="form-control font-monospace small" id="reg-minuta" rows="16" readonly></textarea>`;
+      this.el('reg-minuta').value = m.texto;
+      this.el('reg-modal-rodape').innerHTML = `<button class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Fechar</button><button class="btn btn-primary btn-sm" onclick="navigator.clipboard.writeText(document.getElementById('reg-minuta').value).then(()=>this.innerText='Copiada!')"><i class="bi bi-clipboard me-1"></i>Copiar minuta</button>`;
+    }).withFailureHandler(e => this.el('reg-modal-corpo').innerHTML = `<div class="alert alert-danger">${esc(e.message)}</div>`).minutaSeiRegistros(this.av.mes, a.lotacao);
+  }
+  enviarAviso(i, reenviar) {
+    const a = this.av.avisos[i];
+    if (!confirm(`${reenviar ? 'REENVIAR' : 'Enviar'} o aviso de registros manuais da ${a.lotacao} para:\n${a.destinatarios}?`)) return;
+    const m = bootstrap.Modal.getInstance(this.el('reg-modal') || document.body); if (m) m.hide();
+    google.script.run.withSuccessHandler(r => { a.enviadoEm = r.enviadoEm; this.av.cota--; this.renderAvisos(); })
+      .withFailureHandler(e => alert('Não foi enviado: ' + e.message)).enviarEmailRegistros(this.av.mes, a.lotacao, !!reenviar);
+  }
+  enviarTodosAvisos() {
+    const fila = this.av.avisos.filter(a => !a.enviadoEm && !a.semEmail);
+    if (!fila.length || !confirm(`Enviar ${fila.length} e-mail(s), um por unidade, na ordem de prioridade?\nSe a cota do dia acabar, o envio para e o restante fica pendente para amanhã.`)) return;
+    let feitos = 0; const erros = [];
+    const fim = msg => { this.renderAvisos(); alert(`${feitos} e-mail(s) enviados.` + (msg ? '\n' + msg : '') + (erros.length ? `\nNão enviados:\n${erros.join('\n')}` : '')); };
+    const proximo = () => {
+      if (!fila.length) return fim();
+      const a = fila.shift(), b = this.el('reg-btn-todos'); if (b) b.innerText = `Enviando... (${feitos + erros.length + 1})`;
+      google.script.run.withSuccessHandler(r => { a.enviadoEm = r.enviadoEm; feitos++; proximo(); })
+        .withFailureHandler(e => { if (String(e.message).indexOf('COTA:') !== -1) return fim('A cota de hoje acabou: os pendentes ficam para amanhã.'); erros.push(`${a.lotacao}: ${e.message}`); proximo(); })
+        .enviarEmailRegistros(this.av.mes, a.lotacao, false);
+    };
+    proximo();
+  }
+
+}
+</script>

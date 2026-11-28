@@ -1,0 +1,210 @@
+<!--
+  ============================================================================
+  HUB › Navegação — TELA (roda no navegador)
+  ============================================================================
+  esc() (escape de texto), Exportador (Copiar), HUB_AREAS (áreas → submenus: relatório novo = 1 item aqui) e AppController (navegação, Sincronizar). Instância global App.
+  Mapa completo do projeto: ARQUITETURA.md
+-->
+<script>
+// Escapa texto vindo da planilha antes de ir para innerHTML (S4)
+function esc(v) {
+  return String(v === null || v === undefined ? '' : v)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+class Exportador {
+  static copiarTabelaComInputs(idTabela) {
+    const tabelaOriginal = document.getElementById(idTabela);
+    const tabelaClone = tabelaOriginal.cloneNode(true);
+    const inputsOriginais = tabelaOriginal.querySelectorAll('input');
+    const inputsClone = tabelaClone.querySelectorAll('input');
+    tabelaClone.querySelectorAll('[data-texto]').forEach(c => c.textContent = c.dataset.texto || '-'); // células com botões viram texto
+    
+    for (let i = 0; i < inputsOriginais.length; i++) {
+      const pai = inputsClone[i].parentNode;
+      if (inputsOriginais[i].type === 'checkbox') {
+        pai.innerHTML = inputsOriginais[i].checked ? '<b>[ X ] Concluído</b>' : '[   ] Pendente';
+      } else {
+        pai.innerHTML = inputsOriginais[i].value || '-'; 
+      }
+    }
+    this.executarCopia(tabelaClone, 'Tabela copiada com sucesso!');
+  }
+
+  static copiarTabelaSimples(idTabela) {
+    const tabelaOriginal = document.getElementById(idTabela);
+    if (!tabelaOriginal) { alert('Tabela não encontrada.'); return; }
+    this.executarCopia(tabelaOriginal.cloneNode(true), 'Tabela copiada com sucesso!');
+  }
+
+  static executarCopia(tabelaElement, mensagem) {
+    tabelaElement.style.borderCollapse = 'collapse';
+    tabelaElement.style.width = '100%';
+    tabelaElement.querySelectorAll('th, td').forEach(c => {
+      c.style.border = '1px solid #000';
+      c.style.padding = '5px';
+    });
+
+    const divTemp = document.createElement('div');
+    divTemp.style.position = 'absolute';
+    divTemp.style.left = '-9999px';
+    divTemp.appendChild(tabelaElement);
+    document.body.appendChild(divTemp);
+
+    const range = document.createRange();
+    range.selectNode(divTemp);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+    
+    try { document.execCommand('copy'); alert(mensagem); } 
+    catch (err) { alert('Erro ao copiar.'); }
+    
+    window.getSelection().removeAllRanges();
+    document.body.removeChild(divTemp);
+  }
+}
+
+// ============================================================================
+// ÁREAS E SUBMENUS — para incluir um relatório, acrescente um item aqui
+// (secao = id da <div class="sub-page-content"> no Index; modulo = função que devolve a instância)
+// ============================================================================
+const HUB_GUIA_URL = 'https://view.genially.com/6904a15096ea1e779a572269';   // guia interativo (Genially)
+const HUB_AREAS = [
+  { sigla: 'DIVGP', nome: 'Divisão de Gestão de Pessoas', itens: [
+    { id: 'quadro-geral', escopo: true, titulo: 'Quadro Geral', icone: 'bi-people-fill', secao: 'divgp-Quadro-Geral', modulo: () => App.quadro },
+    { id: 'vinculos', titulo: 'Quantitativo por Vínculo', icone: 'bi-table', secao: 'divgp-Vinculos', modulo: () => ({ load: () => App.quadro.carregarVinculos() }) },
+    { id: 'registros', escopo: true, titulo: 'Registros Manuais', icone: 'bi-fingerprint', secao: 'divgp-Registros-Manuais', modulo: () => App.registros },
+    { id: 'voluntarios', titulo: 'Voluntários', icone: 'bi-hand-thumbs-up', secao: 'divgp-Voluntarios', modulo: () => ({ load() {} }) },
+    { id: 'auditoria', titulo: 'Auditoria de Alocação', icone: 'bi-graph-up-arrow', secao: 'divgp-Analytics', modulo: () => App.analytics || (App.analytics = new ModuloAnalytics()) }
+  ] },
+  { sigla: 'UAP', nome: 'Unidade de Administração de Pessoal', itens: [
+    { id: 'banco-horas', escopo: true, titulo: 'Banco de Horas a Expirar', icone: 'bi-hourglass-split', secao: 'uap-BancoHoras', modulo: () => App.bancoHoras || (App.bancoHoras = new ModuloBancoHoras()) }
+  ] },
+  { sigla: 'UDP', nome: 'Unidade de Desenvolvimento de Pessoal', itens: [] },
+  { sigla: 'USOST', nome: 'Unidade de Saúde Ocupacional e Segurança do Trabalhador', itens: [
+    { id: 'afastamentos', escopo: true, titulo: 'Afastamentos Geral', icone: 'bi-heart-pulse', secao: 'usost-Afastamentos', modulo: () => App.afastamentos || (App.afastamentos = new ModuloAfastamentos()) }
+  ] },
+  // Comum a todos: busca nas normas de Gestão de Pessoas do HU Brasil (gov.br). escopo: true = aparece também para quem é restrito à unidade
+  // Oculto da navbar por pedido do usuário (09/11/2026); o código continua. Para voltar: apague "oculto: true".
+  { sigla: 'Normas', oculto: true, rotulo: 'Legislação e Normas', icone: 'bi-journal-text', nome: 'Legislação e Normas de Gestão de Pessoas', itens: [
+    { id: 'normas', escopo: true, titulo: 'Busca e atualizações', icone: 'bi-search', secao: 'hub-Normas', modulo: () => App.normas || (App.normas = new ModuloNormas()) }
+  ] },
+  // Estrutura do hospital e nível de acesso de cada unidade (base do login e das notificações)
+  { sigla: 'Organograma', admin: true, icone: 'bi-diagram-3', nome: 'Organograma e acessos', itens: [
+    { id: 'org-arvore', titulo: 'Organograma', icone: 'bi-diagram-3', secao: 'org-Arvore', modulo: () => App.secaoOrganograma('arvore') },
+    { id: 'org-lista', titulo: 'Estrutura e chefias', icone: 'bi-list-columns-reverse', secao: 'org-Lista', modulo: () => App.secaoOrganograma('lista') },
+    { id: 'org-pendencias', titulo: 'Pendências', icone: 'bi-exclamation-triangle', secao: 'org-Pendencias', modulo: () => App.secaoOrganograma('pendencias') },
+    { id: 'org-usuarios', titulo: 'Usuários e acessos', icone: 'bi-people', secao: 'org-Usuarios', modulo: () => App.usuarios }
+  ] },
+  // Comum às áreas: modelos de texto, histórico de envios, e-mails das chefias e remetente
+  { sigla: 'Comunicações', admin: true, icone: 'bi-envelope', nome: 'Central de Comunicações', itens: [
+    { id: 'com-modelos', titulo: 'Modelos de texto', icone: 'bi-pencil-square', secao: 'com-Modelos', modulo: () => App.secaoComunicacoes('modelos') },
+    { id: 'com-envios', titulo: 'Envios', icone: 'bi-send-check', secao: 'com-Envios', modulo: () => App.secaoComunicacoes('envios') },
+    { id: 'com-chefias', titulo: 'Chefias', icone: 'bi-person-badge', secao: 'com-Chefias', modulo: () => App.secaoComunicacoes('chefias') },
+    { id: 'com-config', titulo: 'Configurações', icone: 'bi-gear', secao: 'com-Config', modulo: () => App.secaoComunicacoes('config') }
+  ] }
+];
+
+class AppController {
+  constructor() {
+    this.quadro = new ModuloQuadroGeral();
+    this.registros = new ModuloRegistros();
+    this.carregados = {};   // id do submenu → já carregado (recarrega só ao sincronizar — B7)
+    this.area = null;
+    this.item = null;
+  }
+
+  // Cada submenu da Central é uma "seção" do mesmo módulo
+  get usuarios() { return this._usuarios || (this._usuarios = new ModuloUsuarios()); }
+  // Só as áreas que o perfil permite (o servidor bloqueia o resto de qualquer forma)
+  // Restrito à unidade (E2.3): só os relatórios já filtrados por unidade (escopo: true)
+  areasVisiveis() {
+    const c = HubAcesso.ctx;
+    return HUB_AREAS.filter(a => !a.oculto && (!c || c.areas.indexOf(a.sigla) !== -1))
+      .map(a => c && c.restrito ? Object.assign({}, a, { itens: a.itens.filter(i => i.escopo) }) : a).filter(a => a.itens.length || !(c && c.restrito));
+  }
+  get organograma() { return this._organograma || (this._organograma = new ModuloOrganograma()); }
+  secaoOrganograma(secao) { return { load: () => this.organograma.abrir(secao) }; }
+
+  secaoComunicacoes(secao) {
+    const m = this.comunicacoes || (this.comunicacoes = new ModuloComunicacoes());
+    return { load: () => m.abrir(secao) };
+  }
+
+  // Navbar (29/10/2026): áreas · Legislação e Normas · Guia interativo (link externo) · Administração (menu com Organograma e Comunicações)
+  // Admin num só menu suspenso para a barra não crescer para a direita a cada área nova
+  montarMenu() {
+    const vis = this.areasVisiveis(), adm = vis.filter(a => a.admin);
+    const link = a => `<li class="nav-item"><a class="nav-link menu-top" href="javascript:void(0)" data-area="${a.sigla}" title="${a.nome}" onclick="App.abrirArea('${a.sigla}')">${a.icone && a.rotulo ? `<i class="bi ${a.icone} me-1"></i>` : ''}${a.rotulo || a.sigla}</a></li>`;
+    document.getElementById('hub-areas').innerHTML = vis.filter(a => !a.admin).map(link).join('')
+      + `<li class="nav-item"><a class="nav-link menu-top" href="${HUB_GUIA_URL}" target="_blank" rel="noopener" title="Abre o guia interativo do HUB numa nova aba"><i class="bi bi-question-circle me-1"></i>Guia interativo <i class="bi bi-box-arrow-up-right small"></i></a></li>`
+      + (adm.length ? `<li class="nav-item dropdown"><a class="nav-link dropdown-toggle menu-top" href="javascript:void(0)" data-area="${adm.map(a => a.sigla).join('|')}" role="button" data-bs-toggle="dropdown" aria-expanded="false"><i class="bi bi-gear me-1"></i>Administração</a>
+          <ul class="dropdown-menu">${adm.map(a => `<li><a class="dropdown-item" href="javascript:void(0)" onclick="App.abrirArea('${a.sigla}')"><i class="bi ${a.icone} me-2"></i>${a.nome}</a></li>`).join('')}</ul></li>` : '');
+  }
+
+  abrirArea(sigla) {
+    const visiveis = this.areasVisiveis();
+    const area = visiveis.find(a => a.sigla === sigla) || visiveis[0];
+    if (!area) { this.mostrarSecao('hub-vazio', 'Sem relatórios liberados'); document.getElementById('hub-vazio').innerHTML = '<div class="alert alert-light border"><i class="bi bi-hourglass-split me-1"></i>Seu acesso está ativo, mas ainda não há relatórios liberados para o seu nível. Os relatórios filtrados por unidade serão liberados em breve.</div>'; return; }
+    this.area = area;
+    document.querySelectorAll('.menu-top').forEach(el => el.classList.toggle('active', String(el.dataset.area || '').split('|').indexOf(area.sigla) !== -1));
+    document.getElementById('hub-area-sigla').innerText = area.sigla;
+    document.getElementById('hub-area-nome').innerText = area.nome;
+    document.getElementById('hub-submenus').innerHTML = area.itens.length
+      ? area.itens.map(it => `<a class="nav-link hub-submenu" href="javascript:void(0)" data-item="${it.id}" onclick="App.abrirItem('${it.id}')"><i class="bi ${it.icone} me-2"></i>${it.titulo}</a>`).join('')
+      : '<div class="small text-muted">Nenhum relatório ainda.</div>';
+    // fecha o menu no celular
+    const menu = document.getElementById('hub-menu');
+    if (menu.classList.contains('show')) bootstrap.Collapse.getOrCreateInstance(menu).hide();
+
+    if (area.itens.length) this.abrirItem(area.itens[0].id);
+    else { document.getElementById('hub-vazio').innerHTML = '<div class="alert alert-light border"><i class="bi bi-hourglass-split me-1"></i>Esta área ainda não tem relatórios. Os próximos serão adicionados aqui.</div>'; this.mostrarSecao('hub-vazio', area.nome); }
+  }
+
+  abrirItem(id) {
+    const it = this.area.itens.find(x => x.id === id);
+    if (!it) return;
+    this.item = it;
+    document.querySelectorAll('.hub-submenu').forEach(el => el.classList.toggle('active', el.dataset.item === id));
+    this.mostrarSecao(it.secao, it.titulo);
+    if (!this.carregados[id]) { this.carregados[id] = true; it.modulo().load(); }
+  }
+
+  mostrarSecao(secao, titulo) {
+    document.querySelectorAll('.sub-page-content').forEach(p => p.classList.add('d-none'));
+    document.getElementById(secao).classList.remove('d-none');
+    document.getElementById('hub-titulo').innerText = titulo;
+  }
+
+  sincronizarHUB() {
+    const btn = document.getElementById('btnAtualizarGeral');
+    const spinner = document.getElementById('spinnerSincronizar');
+    btn.disabled = true;
+    spinner.classList.remove('d-none');
+    btn.innerHTML = spinner.outerHTML + ' Processando Pastas...';
+
+    google.script.run
+      .withSuccessHandler(msg => {
+        btn.disabled = false; spinner.classList.add('d-none');
+        btn.innerHTML = spinner.outerHTML + ' 🔄 Sincronizar Pastas';
+        alert(msg);
+        // dados novos: os outros relatórios recarregam quando forem abertos; o atual recarrega agora
+        this.carregados = {};
+        if (this.item) { this.carregados[this.item.id] = true; this.item.modulo().load(); }
+      })
+      .withFailureHandler(e => {
+        btn.disabled = false; spinner.classList.add('d-none');
+        btn.innerHTML = spinner.outerHTML + ' 🔄 Sincronizar Pastas';
+        alert("Erro: " + e.message);
+      })
+      .atualizarTodosOsModulos();
+  }
+}
+
+const App = new AppController();
+
+window.onload = () => {
+  // Entrada pelo link pessoal / sessão; só depois monta o menu com as áreas do perfil (HUB_Acesso_Tela)
+  HubAcesso.iniciar(() => { App.carregados = {}; App.montarMenu(); App.abrirArea('DIVGP'); });
+};
+</script>

@@ -1,0 +1,149 @@
+<!--
+  ============================================================================
+  HUB › Estilo — TELA (roda no navegador)
+  ============================================================================
+  Identidade visual (cores --hub-*, fontes, navbar, barra lateral, cards) e corHub() para os gráficos.
+  Mapa completo do projeto: ARQUITETURA.md
+-->
+<style>
+  /* ====================================================================
+     IDENTIDADE VISUAL — UnB / EBSERH
+     Use sempre estas variáveis; não espalhe cores hex nos módulos.
+     ==================================================================== */
+  :root {
+    /* Paleta tirada da marca HUBRASIL (Hospitais Universitários Federais) */
+    --hub-azul: #164b9b;
+    --hub-azul-escuro: #103a7a;
+    --hub-azul-rgb: 22, 75, 155;
+    --hub-verde: #34a549;
+    --hub-verde-escuro: #2a8a3c;
+    --hub-verde-rgb: 52, 165, 73;
+    --hub-vermelho: #d7322c;
+    --hub-laranja: #f58a3a;
+    --hub-amarelo: #f9c740;
+    --hub-fundo: #f8f9fa;
+
+    /* Paleta categórica dos gráficos (ordem fixa, validada para daltonismo — skill dataviz).
+       Vermelho/amarelo NÃO entram aqui: são reservados para alerta. */
+    --hub-cat-1: #2b5fb4;
+    --hub-cat-2: #34a549;
+    --hub-cat-3: #9a5cc0;
+    --hub-cat-4: #e07a2e;
+    --hub-cat-5: #1d9aa6;
+    --hub-cat-outros: #9aa3ad;
+
+    /* Tipografia: Montserrat nos títulos (como a marca), Inter no corpo e tabelas */
+    --hub-fonte-titulo: 'Montserrat', system-ui, sans-serif;
+    --bs-body-font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+    /* Faz text-primary, bg-primary, border-primary, links etc. usarem a marca */
+    --bs-primary: var(--hub-azul);
+    --bs-primary-rgb: var(--hub-azul-rgb);
+    --bs-success: var(--hub-verde);
+    --bs-success-rgb: var(--hub-verde-rgb);
+    --bs-link-color: var(--hub-azul);
+    --bs-link-color-rgb: var(--hub-azul-rgb);
+    --bs-link-hover-color: var(--hub-azul-escuro);
+  }
+
+  body {
+    background-color: var(--hub-fundo);
+  }
+  h1, h2, h3, h4, h5, h6, .navbar-brand, .nav-link, .card-header {
+    font-family: var(--hub-fonte-titulo);
+  }
+
+  /* Botões (o Bootstrap define as cores de botão em variáveis próprias) */
+  .btn-primary {
+    --bs-btn-bg: var(--hub-azul);
+    --bs-btn-border-color: var(--hub-azul);
+    --bs-btn-hover-bg: var(--hub-azul-escuro);
+    --bs-btn-hover-border-color: var(--hub-azul-escuro);
+    --bs-btn-active-bg: var(--hub-azul-escuro);
+    --bs-btn-active-border-color: var(--hub-azul-escuro);
+  }
+  .btn-outline-primary {
+    --bs-btn-color: var(--hub-azul);
+    --bs-btn-border-color: var(--hub-azul);
+    --bs-btn-hover-bg: var(--hub-azul);
+    --bs-btn-hover-border-color: var(--hub-azul);
+    --bs-btn-active-bg: var(--hub-azul);
+    --bs-btn-active-border-color: var(--hub-azul);
+  }
+  .btn-success {
+    --bs-btn-bg: var(--hub-verde);
+    --bs-btn-border-color: var(--hub-verde);
+    --bs-btn-hover-bg: var(--hub-verde-escuro);
+    --bs-btn-hover-border-color: var(--hub-verde-escuro);
+    --bs-btn-active-bg: var(--hub-verde-escuro);
+    --bs-btn-active-border-color: var(--hub-verde-escuro);
+  }
+  .btn-outline-success {
+    --bs-btn-color: var(--hub-verde);
+    --bs-btn-border-color: var(--hub-verde);
+    --bs-btn-hover-bg: var(--hub-verde);
+    --bs-btn-hover-border-color: var(--hub-verde);
+    --bs-btn-active-bg: var(--hub-verde);
+    --bs-btn-active-border-color: var(--hub-verde);
+  }
+
+  /* Navbar principal */
+  .navbar-hub {
+    background-color: var(--hub-azul);
+    /* Faixa com as cores do mapa da marca */
+    border-bottom: 4px solid;
+    border-image: linear-gradient(90deg, var(--hub-verde), var(--hub-amarelo), var(--hub-laranja), var(--hub-vermelho), var(--hub-azul)) 1;
+  }
+
+  /* Navbar: área ativa */
+  .navbar-hub .menu-top { font-weight: 600; letter-spacing: .02em; white-space: nowrap; }
+  .navbar-hub .menu-top.active { color: #fff !important; border-bottom: 3px solid var(--hub-amarelo); }
+
+  /* Barra lateral de submenus */
+  .hub-sidebar { background: #fff; border-right: 1px solid #dee2e6; }
+  @media (min-width: 768px) { .hub-sidebar > div { position: sticky; top: 0; } .hub-sidebar { min-height: calc(100vh - 70px); } }
+  @media (max-width: 767.98px) { .hub-sidebar { border-right: 0; border-bottom: 1px solid #dee2e6; } }
+  .hub-area-nome { font-family: var(--hub-fonte-titulo); color: var(--hub-azul); line-height: 1.25; }
+  .hub-submenu { color: #343a40; border-radius: .5rem; padding: .55rem .75rem; margin-bottom: .25rem; font-family: var(--hub-fonte-titulo); font-size: .95rem; }
+  .hub-submenu:hover { background: rgba(var(--hub-azul-rgb), .08); color: var(--hub-azul); }
+  .hub-submenu.active { background: var(--hub-azul); color: #fff; }
+  .hub-titulo-pagina { font-family: var(--hub-fonte-titulo); color: #343a40; }
+
+  /* Abas */
+  .nav-tabs .nav-link {
+    cursor: pointer;
+    color: #495057;
+  }
+  .nav-tabs .nav-link.active {
+    border-top: 3px solid var(--hub-azul);
+  }
+
+  /* ====================================================================
+     CABEÇALHOS DOS QUADROS (CARD-HEADERS) — padrão único em todo o HUB
+     ==================================================================== */
+  .card-header {
+    background-color: var(--hub-azul) !important;
+    color: #ffffff !important;
+    border-bottom: 1px solid var(--hub-azul-escuro) !important;
+  }
+  .card-header h1, .card-header h2, .card-header h3,
+  .card-header h4, .card-header h5, .card-header h6 {
+    color: #ffffff !important;
+    margin-bottom: 0;
+  }
+  /* Badges dentro do cabeçalho legíveis */
+  .card-header .badge {
+    background-color: var(--hub-fundo) !important;
+    color: var(--hub-azul) !important;
+  }
+</style>
+
+<script>
+  // Lê uma variável de cor do CSS (para Chart.js, que não entende var(--...))
+  function corHub(nome, alfa) {
+    const v = getComputedStyle(document.documentElement).getPropertyValue(nome).trim();
+    if (alfa === undefined) return v;
+    const rgb = getComputedStyle(document.documentElement).getPropertyValue(nome + '-rgb').trim();
+    return `rgba(${rgb}, ${alfa})`;
+  }
+</script>

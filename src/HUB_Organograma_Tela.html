@@ -1,0 +1,252 @@
+<!--
+  ============================================================================
+  HUB › Organograma — TELA (roda no navegador)
+  ============================================================================
+  ModuloOrganograma: área "Organograma" no topo, 3 itens na barra lateral:
+    Organograma (árvore visual + nível de acesso por nó) · Estrutura e chefias (lista editável) · Pendências.
+  O nível de cada nó vem da regra (Sup/Gerências/DIVGP/UAP/UDP/USOST = total; Divisão/Setor = área e abaixo; demais = só a unidade)
+  e pode ser trocado no seletor. "Ver alcance" destaca o que um nó enxerga.
+  Servidor: HUB_Organograma_Servidor.gs (getOrganograma, salvarNoOrganograma). Mapa: ARQUITETURA.md
+-->
+<style>
+  .org-total { --org-cor: var(--hub-azul); }
+  .org-area { --org-cor: var(--hub-verde); }
+  .org-unidade { --org-cor: var(--hub-amarelo); }
+  .org-nenhum { --org-cor: #adb5bd; }
+  .org-leg { display: inline-block; width: 12px; height: 12px; border-radius: 2px; background: var(--org-cor); vertical-align: -1px; }
+  .org-bloco { background: #fff; border: 1px solid #dee2e6; border-top: 4px solid var(--org-cor); border-radius: .6rem; }
+  .org-linha { border-left: 3px solid var(--org-cor); background: #fff; border-radius: .35rem; }
+  .org-linha:hover, .org-bloco:hover { box-shadow: 0 .125rem .4rem rgba(0,0,0,.08); }
+  .org-alcance { background: rgba(var(--hub-verde-rgb), .12) !important; }
+  .org-fora { opacity: .3; }
+  .org-nome { cursor: pointer; }
+  .org-nome:hover { text-decoration: underline; }
+  .org-ctl { white-space: nowrap; }
+  .org-ctl select { width: auto; font-size: .75rem; padding: .15rem 1.7rem .15rem .55rem; font-weight: 700; border: 0; border-radius: 1rem;
+    background-color: var(--org-cor); color: #fff; cursor: pointer;
+    background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23fff' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m2 5 6 6 6-6'/%3e%3c/svg%3e"); }
+  .org-unidade .org-ctl select { color: #212529; background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23212529' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m2 5 6 6 6-6'/%3e%3c/svg%3e"); }
+  .org-ctl select option { background: #fff; color: #212529; }
+  .org-ctl .btn { padding: .05rem .35rem; }
+  .org-conector { width: 2px; height: 18px; background: #c5ccd3; margin: 0 auto; }
+  .org-linha-h { height: 2px; background: #c5ccd3; margin: 0 16.6%; }
+  .org-col-titulo { font-family: var(--hub-fonte-titulo); }
+</style>
+<script>
+class ModuloOrganograma extends PainelBase {
+  constructor() {
+    super();
+    this.dados = null; this.abertos = {}; this.alcance = null; this.busca = '';
+  }
+
+  abrir(secao) {
+    this.secao = secao;
+    const alvo = this.alvo();
+    if (this.dados) { this.render(); return; }
+    alvo.innerHTML = this.carregando('Montando o organograma...');
+    google.script.run.withSuccessHandler(d => { this.dados = d; this.render(); })
+      .withFailureHandler(e => alvo.innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`).getOrganograma();
+  }
+  alvo() { return this.el({ arvore: 'org-arvore-conteudo', lista: 'org-lista-conteudo', pendencias: 'org-pend-conteudo' }[this.secao]); }
+  recarregar() { this.dados = null; this.abrir(this.secao); }
+
+  // ---------------------------------------------------------------- utilidades da árvore
+  get porId() { const m = {}; this.dados.nos.forEach(n => m[n.id] = n); return m; }
+  filhos(id) { return this.dados.nos.filter(n => n.mae === id).sort((a, b) => this.ordemTipo(a) - this.ordemTipo(b) || a.nome.localeCompare(b.nome, 'pt-BR')); }
+  ordemTipo(n) { return ['Superintendência', 'Gerência', 'Divisão', 'Setor', 'Unidade'].indexOf(n.tipo); }
+  descendentes(id) { const out = [id]; this.filhos(id).forEach(f => out.push(...this.descendentes(f.id))); return out; }
+  // O que um nó enxerga (D20, D26, D28)
+  alcanceDe(no) {
+    if (no.nivel === 'total') return this.dados.nos.map(n => n.id);
+    if (no.nivel === 'area') return this.descendentes(no.id);
+    if (no.nivel === 'unidade') return [no.id];
+    return [];
+  }
+  ativosArvore(id) { return this.descendentes(id).reduce((a, i) => a + (this.porId[i].ativos || 0), 0); }
+
+  salvar(id, campos, depois) {
+    google.script.run.withSuccessHandler(d => {
+      this.dados = d; this.render(); if (depois) depois();
+      ['org-arvore', 'org-lista', 'org-pendencias'].forEach(i => { if (App.item && i !== App.item.id) delete App.carregados[i]; }); // outras telas redesenham ao abrir
+    })
+      .withFailureHandler(e => { alert('Não foi possível salvar: ' + e.message); this.render(); }).salvarNoOrganograma(id, campos);
+  }
+
+  render() { ({ arvore: () => this.renderArvore(), lista: () => this.renderLista(), pendencias: () => this.renderPendencias() })[this.secao](); }
+
+  // ============================================================ ORGANOGRAMA (visual de cima para baixo + nível de acesso)
+  // Superintendência no topo · ligados direto a ela numa faixa · Gerências lado a lado, cada uma com suas divisões e unidades.
+  renderArvore() {
+    const d = this.dados, p = this.porId, sup = d.nos.filter(n => n.tipo === 'Superintendência' && !n.mae)[0];
+    const cont = { total: 0, area: 0, unidade: 0, nenhum: 0 }; d.nos.filter(n => !n.semLugar).forEach(n => cont[n.nivel]++);
+    const alc = this.alcance ? p[this.alcance] : null;
+    this.vistos = alc ? this.alcanceDe(alc) : null;
+    const filhosSup = sup ? this.filhos(sup.id) : [], gerencias = filhosSup.filter(n => n.tipo === 'Gerência'), ligados = filhosSup.filter(n => n.tipo !== 'Gerência');
+    this.alvo().innerHTML = `
+      <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+        <input type="search" class="form-control form-control-sm" style="max-width: 280px;" placeholder="Buscar unidade, sigla ou chefe..." value="${esc(this.busca)}" oninput="App.organograma.busca=this.value; App.organograma.renderArvore(); const c=document.querySelector('#org-arvore-conteudo input[type=search]'); c.focus(); c.setSelectionRange(c.value.length,c.value.length)">
+        <div class="small ms-2">${Object.keys(d.niveis).map(k => `<span class="me-3 org-${k}"><span class="org-leg"></span> ${d.niveis[k]} <b>${cont[k]}</b></span>`).join('')}</div>
+        <div class="ms-auto d-flex gap-2">
+          <button class="btn btn-sm btn-outline-secondary" onclick="App.organograma.expandir(true)"><i class="bi bi-arrows-expand me-1"></i>Abrir tudo</button>
+          <button class="btn btn-sm btn-outline-secondary" onclick="App.organograma.expandir(false)"><i class="bi bi-arrows-collapse me-1"></i>Fechar tudo</button>
+        </div>
+      </div>
+      <div class="small text-muted mb-3">Clique no nome para ver e editar o chefe e os e-mails · o seletor à direita define o nível de acesso de quem é dessa unidade · <i class="bi bi-eye"></i> mostra o que ela enxerga · <span class="badge bg-warning text-dark">ajustado</span> = mudado à mão.</div>
+      ${alc ? `<div class="alert alert-success py-2 small d-flex align-items-center gap-2"><i class="bi bi-eye"></i><div class="flex-grow-1">Alcance de <b>${esc(alc.nome)}</b> (${esc(d.niveis[alc.nivel])}): enxerga <b>${this.vistos.length}</b> unidades, destacadas em verde.</div><button class="btn btn-sm btn-outline-success" onclick="App.organograma.verAlcance(null)">Sair</button></div>` : ''}
+      ${sup ? `<div class="mx-auto" style="max-width: 560px;">${this.htmlBloco(sup, true)}</div>` : ''}
+      ${ligados.length ? `<div class="org-conector"></div>
+        <div class="card shadow-sm rounded-3 mb-2"><div class="card-body p-2">
+          <div class="small fw-bold text-muted text-uppercase mb-2">Ligados direto à Superintendência</div>
+          <div class="row g-2">${ligados.map(n => `<div class="col-md-6 col-xl-4">${this.htmlBloco(n)}</div>`).join('')}</div>
+        </div></div>` : ''}
+      ${gerencias.length ? `<div class="org-conector"></div><div class="org-linha-h d-none d-lg-block"></div>
+        <div class="row g-3 mt-0">${gerencias.map(g => `<div class="col-lg-${Math.max(3, Math.floor(12 / gerencias.length))}">
+          <div class="org-conector d-none d-lg-block"></div>
+          ${this.htmlBloco(g, true)}
+          <div class="mt-2 d-flex flex-column gap-2">${this.filhos(g.id).map(f => this.htmlBloco(f)).join('')}</div>
+        </div>`).join('')}</div>` : ''}
+      ${d.nos.some(n => n.semLugar) ? `<div class="small text-muted mt-3"><i class="bi bi-exclamation-triangle text-warning"></i> ${d.nos.filter(n => n.semLugar).length} lotações do CNES ainda sem lugar na árvore — veja em <a href="javascript:void(0)" onclick="App.abrirItem('org-pendencias')">Pendências</a>.</div>` : ''}`;
+  }
+
+  combinaBusca(n) {
+    const b = this.busca.trim().toLowerCase(); if (!b) return true;
+    return [n.nome, n.sigla, n.chefe && n.chefe.nome].some(x => String(x || '').toLowerCase().indexOf(b) !== -1);
+  }
+  classeVisao(n) {
+    if (this.vistos) return this.vistos.indexOf(n.id) !== -1 ? 'org-alcance' : 'org-fora';
+    if (this.busca.trim()) return this.descendentes(n.id).some(i => this.combinaBusca(this.porId[i])) ? '' : 'org-fora';
+    return '';
+  }
+  // Seletor de nível + "ver alcance", sempre à direita
+  htmlControles(n) {
+    return `<div class="org-ctl d-flex align-items-center gap-1 ms-auto">
+      ${n.ajustado ? '<span class="badge bg-warning text-dark">ajustado</span>' : ''}
+      <select class="form-select form-select-sm" onchange="App.organograma.mudarNivel('${n.id}', this.value)" title="Nível de acesso de quem é desta unidade">
+        ${Object.keys(this.dados.niveis).map(k => `<option value="${k}" ${n.nivel === k ? 'selected' : ''}>${this.dados.niveis[k]}</option>`).join('')}
+      </select>
+      <button class="btn btn-sm btn-light border" title="Ver o que esta unidade enxerga" onclick="App.organograma.verAlcance('${n.id}')"><i class="bi bi-eye"></i></button>
+    </div>`;
+  }
+  alertas(n) {
+    return (!n.chefe ? ' <span class="badge bg-danger-subtle text-danger-emphasis border">sem chefe</span>' : '') +
+      (n.divergente ? ' <span class="badge bg-warning text-dark">≠ CNES</span>' : '') +
+      (!n.emailUnidade ? ' <span class="badge bg-secondary-subtle text-secondary-emphasis border">sem e-mail</span>' : '');
+  }
+  // Bloco (Superintendência, Gerência, Divisão, Setor com filhos); unidades viram linhas compactas dentro dele
+  htmlBloco(n, destaque) {
+    const filhos = this.filhos(n.id);
+    if (!filhos.length && !destaque) return this.htmlLinha(n);
+    const aberto = destaque || this.abertos[n.id] || !!this.busca.trim() || !!this.vistos;
+    return `<div class="org-bloco org-${n.nivel} ${this.classeVisao(n)} p-2">
+      <div class="d-flex align-items-start gap-2">
+        <div class="flex-grow-1" style="min-width: 0;">
+          <div class="fw-bold ${destaque ? 'org-col-titulo' : ''} org-nome" onclick="App.organograma.detalhe('${n.id}')">${esc(n.nome)} ${n.sigla ? `<span class="badge bg-light text-dark border fw-normal">${esc(n.sigla)}</span>` : ''}</div>
+          <div class="small text-muted">${n.chefe ? esc(n.chefe.nome) : 'sem chefe na lista'} · ${this.n(this.ativosArvore(n.id))} ativos${this.alertas(n)}</div>
+        </div>
+        ${this.htmlControles(n)}
+      </div>
+      ${filhos.length && !destaque ? `<div class="mt-2">
+        <a href="javascript:void(0)" class="small text-decoration-none" onclick="App.organograma.alternar('${n.id}')"><i class="bi ${aberto ? 'bi-chevron-down' : 'bi-chevron-right'}"></i> ${filhos.length} ${filhos.length === 1 ? 'unidade' : 'unidades'} abaixo</a>
+        ${aberto ? `<div class="mt-1 d-flex flex-column gap-1 ps-2">${filhos.map(f => this.htmlBloco(f)).join('')}</div>` : ''}
+      </div>` : ''}
+    </div>`;
+  }
+  htmlLinha(n) {
+    return `<div class="org-linha org-${n.nivel} ${this.classeVisao(n)} border px-2 py-1 d-flex align-items-center gap-2">
+      <div class="flex-grow-1" style="min-width: 0;">
+        <div class="small fw-semibold org-nome text-truncate" title="${esc(n.nome)}" onclick="App.organograma.detalhe('${n.id}')">${esc(n.nome)}</div>
+        <div class="small text-muted text-truncate">${n.chefe ? esc(n.chefe.nome) : 'sem chefe'} · ${this.n(n.ativos)} ativos${this.alertas(n)}</div>
+      </div>
+      ${this.htmlControles(n)}
+    </div>`;
+  }
+
+  alternar(id) { this.abertos[id] = !this.abertos[id]; this.renderArvore(); }
+  expandir(sim) { this.abertos = {}; if (sim) this.dados.nos.forEach(n => this.abertos[n.id] = true); this.renderArvore(); }
+  verAlcance(id) { this.alcance = id; this.renderArvore(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+  mudarNivel(id, nivel) { const n = this.porId[id]; this.salvar(id, { NivelAcesso: nivel === n.nivelRegra ? '' : nivel }); }
+
+  // ---------------------------------------------------------------- painel lateral (detalhe e edição do nó)
+  // Um único painel, preso ao <body> (as seções ocultas não podem conter o painel)
+  htmlPainelLateral() { return ''; }
+  garantirPainel() {
+    if (this.el('org-painel')) return;
+    document.body.insertAdjacentHTML('beforeend', `<div class="offcanvas offcanvas-end" tabindex="-1" id="org-painel" style="width: 440px;"><div class="offcanvas-header border-bottom"><h6 class="offcanvas-title mb-0" id="org-painel-titulo"></h6><button type="button" class="btn-close" data-bs-dismiss="offcanvas"></button></div><div class="offcanvas-body small" id="org-painel-corpo"></div></div>`);
+  }
+
+  detalhe(id) {
+    this.garantirPainel();
+    const n = this.porId[id], d = this.dados;
+    const opcoesMae = d.nos.filter(x => !x.semLugar && this.descendentes(id).indexOf(x.id) === -1).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
+      .map(x => `<option value="${esc(x.id)}" ${n.mae === x.id ? 'selected' : ''}>${esc(x.nome)}${x.sigla ? ' (' + esc(x.sigla) + ')' : ''}</option>`).join('');
+    this.el('org-painel-titulo').innerText = n.nome;
+    this.el('org-painel-corpo').innerHTML = `
+      <div class="mb-2"><span class="badge bg-light text-dark border">${esc(n.tipo)}</span> ${n.sigla ? `<span class="badge bg-light text-dark border">${esc(n.sigla)}</span>` : ''} <span class="org-${n.nivel}"><span class="org-leg"></span> ${esc(d.niveis[n.nivel])}</span></div>
+      <div class="mb-3 text-muted">${this.n(n.ativos)} ativos nesta unidade · ${this.n(this.ativosArvore(id))} com as de baixo · alcance: ${this.alcanceDe(n).length} unidade(s)</div>
+      <h6 class="fw-bold">Chefe <span class="fw-normal text-muted small">(vem da lista de Usuários)</span></h6>
+      <div class="mb-1">${n.chefe ? `<b>${esc(n.chefe.nome)}</b> — ${n.chefe.papel === 'INTERINO' ? 'interino' : 'titular'}<br><span class="text-muted">${esc(n.chefe.email)}</span>` : '<span class="text-danger">Nenhum chefe ativo na lista para esta unidade.</span>'}</div>
+      ${n.chefeCnes ? `<div class="small text-muted mb-1">CNES: ${esc(n.chefeCnes.nome)} — ${esc(n.chefeCnes.funcao)}${n.chefeCnes.email ? ' · ' + esc(n.chefeCnes.email) : ''}</div>` : ''}
+      <div class="d-flex flex-wrap gap-2 mb-2">
+        <button class="btn btn-sm btn-outline-primary" onclick="App.organograma.irParaLista('${id}', false)"><i class="bi bi-list-ul me-1"></i>Editar na lista</button>
+        ${!n.chefe && n.chefeCnes && n.chefeCnes.email ? `<button class="btn btn-sm btn-outline-success" onclick="App.organograma.irParaLista('${id}', true)"><i class="bi bi-person-plus me-1"></i>Adicionar o chefe do CNES à lista</button>` : ''}
+      </div>
+      <h6 class="fw-bold mt-3">Unidade</h6>
+      <label class="form-label mb-0">E-mail da unidade</label>
+      <input id="org-ed-emailun" class="form-control form-control-sm">
+      <label class="form-label mb-0 mt-2">Fica abaixo de</label>
+      <select id="org-ed-mae" class="form-select form-select-sm"><option value="">— (topo / sem lugar)</option>${opcoesMae}</select>
+      <div class="text-muted mt-1">Lotações do CNES ligadas: ${n.lotacoes.length ? n.lotacoes.map(esc).join('; ') : 'nenhuma (nó só de estrutura)'}</div>
+      <div class="d-flex gap-2 mt-3">
+        <button class="btn btn-sm btn-primary" onclick="App.organograma.salvarDetalhe('${id}', this)"><i class="bi bi-save me-1"></i>Salvar</button>
+        ${n.ajustado ? `<button class="btn btn-sm btn-outline-secondary" onclick="App.organograma.salvar('${id}', {NivelAcesso: ''})">Voltar o nível à regra</button>` : ''}
+      </div>
+      <div class="text-muted mt-3">${n.atualizadoPor ? `Última alteração: ${esc(n.atualizadoEm || '—')} por ${esc(n.atualizadoPor)}` : ''}</div>`;
+    // valores pelo .value (evita problemas com aspas no HTML)
+    this.el('org-ed-emailun').value = n.emailUnidade || '';
+    bootstrap.Offcanvas.getOrCreateInstance(this.el('org-painel')).show();
+  }
+
+  salvarDetalhe(id, btn) {
+    btn.disabled = true;
+    this.salvar(id, { EmailUnidade: this.el('org-ed-emailun').value, Mae: this.el('org-ed-mae').value },
+      () => { const p = bootstrap.Offcanvas.getInstance(this.el('org-painel')); if (p) p.hide(); });
+  }
+  // Leva para Organograma › Usuários e acessos, já filtrando a unidade (ou com o chefe do CNES pré-preenchido)
+  irParaLista(id, comCnes) {
+    const n = this.porId[id], p = bootstrap.Offcanvas.getInstance(this.el('org-painel')); if (p) p.hide();
+    App.usuarios.preencher = comCnes && n.chefeCnes ? { email: n.chefeCnes.email, nome: n.chefeCnes.nome, unidade: id, papel: 'TITULAR' } : null;
+    App.usuarios.filtroUnidade = comCnes ? '' : n.nome;
+    App.abrirItem('org-usuarios'); App.usuarios.load();
+  }
+
+  // ============================================================ ESTRUTURA E CHEFIAS (lista)
+  renderLista() {
+    const d = this.dados, caminho = n => { const p = []; let m = n.mae; while (m && this.porId[m]) { p.unshift(this.porId[m].sigla || this.porId[m].nome); m = this.porId[m].mae; } return p.join(' › '); };
+    const linhas = d.nos.slice().sort((a, b) => caminho(a).localeCompare(caminho(b), 'pt-BR') || a.nome.localeCompare(b.nome, 'pt-BR'));
+    this.alvo().innerHTML = this.card('Estrutura e chefias', `
+      <input type="search" class="form-control form-control-sm mb-2" style="max-width: 320px;" placeholder="Buscar..." oninput="PainelBase.filtrar('org-tab-lista', this.value)">
+      <div style="max-height: 620px; overflow:auto;"><table class="table table-sm table-hover align-middle mb-0 small" id="org-tab-lista">
+        <thead class="table-light" style="position: sticky; top: 0;"><tr><th>Unidade</th><th>Sigla</th><th>Abaixo de</th><th>Chefe</th><th>E-mail do chefe</th><th>E-mail da unidade</th><th>Nível de acesso</th><th class="text-end">Ativos</th><th></th></tr></thead>
+        <tbody>${linhas.map(n => `<tr>
+          <td>${esc(n.nome)}${n.semLugar ? ' <span class="badge bg-warning text-dark">sem lugar</span>' : ''}</td><td>${esc(n.sigla)}</td><td class="text-muted">${esc(caminho(n))}</td>
+          <td>${n.chefe ? esc(n.chefe.nome) : '<span class="text-danger">—</span>'}${n.divergente ? ' <span class="badge bg-warning text-dark">≠ CNES</span>' : ''}</td>
+          <td>${n.chefe && n.chefe.email ? esc(n.chefe.email) : '—'}</td><td>${esc(n.emailUnidade || '—')}</td>
+          <td><span class="org-${n.nivel}"><span class="org-leg"></span> ${esc(d.niveis[n.nivel])}</span>${n.ajustado ? ' <span class="badge bg-warning text-dark">ajustado</span>' : ''}</td>
+          <td class="text-end">${this.n(n.ativos)}</td>
+          <td><button class="btn btn-sm btn-light border py-0" onclick="App.organograma.detalhe('${n.id}')"><i class="bi bi-pencil"></i></button></td></tr>`).join('')}</tbody>
+      </table></div>${this.htmlPainelLateral()}`, `<button class="btn btn-sm btn-light" onclick="Exportador.copiarTabelaSimples('org-tab-lista')"><i class="bi bi-clipboard me-1"></i>Copiar</button>`);
+  }
+
+  // ============================================================ PENDÊNCIAS (Plano de Ação)
+  renderPendencias() {
+    const d = this.dados, nos = d.nos;
+    const linha = n => [esc(n.nome) + (n.sigla ? ` <span class="text-muted">(${esc(n.sigla)})</span>` : ''), this.n(n.ativos), `<button class="btn btn-sm btn-outline-primary py-0" onclick="App.organograma.detalhe('${n.id}')">Resolver</button>`];
+    const semLugar = nos.filter(n => n.semLugar), semChefe = nos.filter(n => !n.semLugar && !n.chefe), diverg = nos.filter(n => n.divergente), semEmail = nos.filter(n => !n.semLugar && !n.emailUnidade);
+    this.alvo().innerHTML = `<div class="row g-3">
+      ${this.acao('bi-signpost-split', `Lotações do CNES sem lugar na árvore (${semLugar.length})`, 'abrir "Resolver" e escolher em "Fica abaixo de" onde a lotação entra.', ['Lotação', 'Ativos', ''], semLugar.map(linha), 'Todas as lotações estão na árvore.')}
+      ${this.acao('bi-person-x', `Unidades sem chefe na lista (${semChefe.length})`, 'cadastrar o chefe (titular ou interino) em Usuários e acessos — em "Resolver" há atalho, e o chefe do CNES pode ser adicionado com um clique.', ['Unidade', 'Ativos', ''], semChefe.map(linha), 'Todas as unidades têm chefe.')}
+      ${this.acao('bi-envelope-x', `Unidades sem e-mail (${semEmail.length})`, 'informar o e-mail da unidade (usado nos avisos).', ['Unidade', 'Ativos', ''], semEmail.map(linha), 'Todas têm e-mail.')}
+    </div>${this.htmlPainelLateral()}`;
+  }
+}
+</script>

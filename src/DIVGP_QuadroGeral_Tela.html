@@ -1,0 +1,510 @@
+<!--
+  ============================================================================
+  DIVGP › Quadro Geral — TELA (roda no navegador)
+  ============================================================================
+  ModuloQuadroGeral → #quadrogeral-conteudo. Ativos | Desligados × Painel · Dados · Plano de Ação. Servidor: DIVGP_QuadroGeral_Servidor.gs.
+  Mapa completo do projeto: ARQUITETURA.md
+-->
+<script>
+// ============================================================================
+// QUADRO GERAL — Ativos | Desligados (versão essencial, sobre PainelBase)
+// Painel: getPainelQuadroGeral (só agregados) · Dados: getListaQuadroGeral (lista de pessoas)
+// ============================================================================
+const QG_COR_CATEGORIA = { 'Enfermagem': '--hub-cat-1', 'Medicina': '--hub-cat-2', 'Multiprofissional / Diagnóstico': '--hub-cat-3', 'Administrativo / Apoio técnico': '--hub-cat-4', 'Apoio operacional': '--hub-cat-5' };
+
+class ModuloQuadroGeral extends PainelBase {
+  constructor() {
+    super();
+    this.container = document.getElementById('quadrogeral-conteudo');
+    this.visao = 'ativos';
+    this.filtros = { lotacao: 'Todos', categoria: 'Todos', vinculo: 'Todos', semIni: '', semFim: '' };
+    this.painel = null;
+    this.resumoGlobal = null; // listas da aba Dados dos Ativos (getDadosQuadroGeral)
+    this.montado = false;
+  }
+
+  // ---------------------------------------------------------------- esqueleto
+  montar() {
+    this.container.innerHTML = `
+      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+        <div class="btn-group" role="group" aria-label="Visão">
+          <button class="btn btn-primary" id="qg-btn-ativos" onclick="App.quadro.trocarVisao('ativos')"><i class="bi bi-people-fill me-1"></i>Ativos</button>
+          <button class="btn btn-outline-primary" id="qg-btn-desligados" onclick="App.quadro.trocarVisao('desligados')"><i class="bi bi-box-arrow-right me-1"></i>Desligados</button>
+        </div>
+        <small class="text-muted" id="qg-atualizado"></small>
+      </div>
+
+      <div class="row g-2 mb-3 p-3 bg-white shadow-sm rounded-3 border mx-0">
+        <div class="col-md-3"><label class="form-label fw-bold small text-muted mb-1">Lotação</label><select id="filtroQGLotacao" class="form-select form-select-sm"></select></div>
+        <div class="col-md-3"><label class="form-label fw-bold small text-muted mb-1">Categoria profissional</label><select id="filtroQGCategoria" class="form-select form-select-sm"></select></div>
+        <div class="col-md-2"><label class="form-label fw-bold small text-muted mb-1">Vínculo</label><select id="filtroQGVinculo" class="form-select form-select-sm"></select></div>
+        <div class="col-md-2 qg-so-desligados d-none"><label class="form-label fw-bold small text-muted mb-1">De (semestre)</label><select id="filtroQGSemIni" class="form-select form-select-sm"></select></div>
+        <div class="col-md-2 qg-so-desligados d-none"><label class="form-label fw-bold small text-muted mb-1">Até (semestre)</label><select id="filtroQGSemFim" class="form-select form-select-sm"></select></div>
+        <div class="col-md-2 d-flex align-items-end"><button class="btn btn-sm btn-outline-secondary w-100" onclick="App.quadro.limparFiltros()"><i class="bi bi-x-circle me-1"></i>Limpar filtros</button></div>
+      </div>
+
+      <ul class="nav nav-tabs mb-3" role="tablist">
+        <li class="nav-item"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#qg-painel" type="button"><i class="bi bi-bar-chart-fill me-1"></i>Painel</button></li>
+        <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#qg-dados" type="button"><i class="bi bi-people me-1"></i>Dados</button></li>
+        <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#qg-acoes" type="button"><i class="bi bi-check2-square me-1"></i>Plano de Ação</button></li>
+      </ul>
+      <div class="tab-content pb-5">
+        <div class="tab-pane fade show active" id="qg-painel"></div>
+        <div class="tab-pane fade" id="qg-dados"></div>
+        <div class="tab-pane fade" id="qg-acoes"></div>
+      </div>`;
+
+    [['filtroQGLotacao', 'lotacao'], ['filtroQGCategoria', 'categoria'], ['filtroQGVinculo', 'vinculo'], ['filtroQGSemIni', 'semIni'], ['filtroQGSemFim', 'semFim']]
+      .forEach(([id, campo]) => this.el(id).addEventListener('change', e => { this.filtros[campo] = e.target.value; this.carregar(); }));
+    this.montado = true;
+  }
+
+  load() {
+    if (!this.montado) this.montar();
+    this.carregar();
+  }
+
+  carregar() {
+    ['qg-painel', 'qg-dados', 'qg-acoes'].forEach(id => this.el(id).innerHTML = this.carregando('Calculando...'));
+    google.script.run
+      .withSuccessHandler(p => {
+        if (!p) { this.el('qg-painel').innerHTML = '<div class="alert alert-warning">A aba Quadro-Geral está vazia. Sincronize a pasta.</div>'; this.el('qg-dados').innerHTML = ''; this.el('qg-acoes').innerHTML = ''; return; }
+        this.painel = p;
+        this.preencherFiltros();
+        this.render();
+      })
+      .withFailureHandler(e => this.el('qg-painel').innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`)
+      .getPainelQuadroGeral(this.filtros);
+  }
+
+  preencherFiltros() {
+    const o = this.painel.opcoes;
+    const pop = (id, valores, valor, rotuloTodos) => {
+      const s = this.el(id);
+      s.innerHTML = (rotuloTodos ? `<option value="Todos">${rotuloTodos}</option>` : '') + valores.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+      s.value = valor;
+    };
+    pop('filtroQGLotacao', o.lotacoes, this.filtros.lotacao, 'Todas as lotações');
+    pop('filtroQGCategoria', o.categorias, this.filtros.categoria, 'Todas as categorias');
+    pop('filtroQGVinculo', o.vinculos, this.filtros.vinculo, 'Todos os vínculos');
+    const sems = this.painel.desligados.semestres;
+    pop('filtroQGSemIni', o.semestres, this.filtros.semIni || sems[0]);
+    pop('filtroQGSemFim', o.semestres, this.filtros.semFim || sems[sems.length - 1]);
+    this.el('qg-atualizado').innerText = 'Atualizado em ' + new Date(this.painel.geradoEm).toLocaleString('pt-BR');
+  }
+
+  trocarVisao(v) {
+    this.visao = v;
+    this.el('qg-btn-ativos').className = 'btn ' + (v === 'ativos' ? 'btn-primary' : 'btn-outline-primary');
+    this.el('qg-btn-desligados').className = 'btn ' + (v === 'desligados' ? 'btn-primary' : 'btn-outline-primary');
+    document.querySelectorAll('.qg-so-desligados').forEach(e => e.classList.toggle('d-none', v !== 'desligados'));
+    if (this.painel) this.render();
+  }
+
+  limparFiltros() {
+    this.filtros = { lotacao: 'Todos', categoria: 'Todos', vinculo: 'Todos', semIni: '', semFim: '' };
+    this.carregar();
+  }
+
+  filtrarLotacao(lotacao) {
+    if (!lotacao || lotacao === 'Não informada') return;
+    this.filtros.lotacao = lotacao;
+    this.carregar();
+  }
+
+  render() {
+    this.destruirGraficos();
+    if (this.visao === 'ativos') { this.renderPainelAtivos(); this.renderDadosAtivos(); this.renderAcoesAtivos(); }
+    else { this.renderPainelDesligados(); this.carregarLista(); this.renderAcoesDesligados(); }
+  }
+
+  // ============================================================ ATIVOS
+  // Diversidade (24/10/2026): mulheres × homens, chefias por sexo e PCD — só contagens; grupos < 3 viram "<3"
+  cardsDiversidade(a) {
+    const barra = (rot, q, tot, cor) => { const p = tot ? q / tot * 100 : 0; return `<div class="mb-1"><div class="d-flex justify-content-between small"><span>${rot}</span><b>${tot ? Math.round(p) : 0}% <span class="fw-normal text-muted">(${this.n(q, true)})</span></b></div>
+      <div style="background: #eef1f5; border-radius: 4px; height: 10px;"><div style="width: ${p}%; height: 10px; border-radius: 4px; background: var(${cor});"></div></div></div>`; };
+    const card = (titulo, corpo, frase) => `<div class="col-md-4"><div class="card shadow-sm rounded-3 h-100 p-3"><div class="text-uppercase small fw-bold text-muted mb-2">${titulo}</div>${corpo}<div class="small text-muted mt-1">${frase}</div></div></div>`;
+    const s = a.sexo, c = a.chefiasSexo, ts = s.F + s.M, tc = c.F + c.M;
+    const pPcd = a.total ? (a.pcd / a.total * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) : '0';
+    return card('Mulheres e homens', barra('Mulheres', s.F, ts, '--hub-cat-2') + barra('Homens', s.M, ts, '--hub-cat-1'), 'entre os ativos com sexo informado no CNES')
+      + card('Chefias por sexo', barra('Mulheres', c.F, tc, '--hub-cat-2') + barra('Homens', c.M, tc, '--hub-cat-1'), `${this.n(tc, true)} pessoas com função de chefia · compare com o total ao lado`)
+      + card('Pessoas com deficiência (PCD)', this.htmlPcdCota(a), 'declaradas no CNES; CLT = efetivos e temporários · dado sensível: só o total');
+  }
+
+  // PCD (24/10/2026): total de PCD (todos os vínculos) e o % dos PCD CLT sobre o total de CLTs (efetivos + temporários). Sem cota.
+  htmlPcdCota(a) {
+    const clt = a.clt || 0, pcdClt = a.pcdClt || 0, outros = (a.pcd || 0) - pcdClt;
+    const p = clt ? (pcdClt / clt * 100).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) : '0';
+    return `<div class="fs-2 fw-bold" style="font-family: var(--hub-fonte-titulo); color: var(--hub-azul);">${this.n(a.pcd, true)}</div>
+      <div class="small">${pcdClt >= 3 ? `<b>${this.n(pcdClt)}</b> são CLT = <b>${p}%</b> dos ${this.n(clt)} CLTs` : `CLT: ${this.n(pcdClt, true)} de ${this.n(clt)} CLTs`}${outros > 0 ? ` · ${this.n(outros, true)} de outros vínculos` : ''}</div>`;
+  }
+
+  // Card "Vínculo": uma barrinha por vínculo com o percentual (a pedido do usuário, 24/10/2026)
+  kpiVinculo(v, total) {
+    const ordem = [['Efetivo CLT', 'CLT (Ebserh)', '--hub-cat-1'], ['RJU', 'RJU (FUB)', '--hub-cat-2'], ['Temporário', 'Temporário', '--hub-cat-3']];
+    const outros = Object.keys(v).filter(k => !ordem.some(o => o[0] === k)).reduce((a, k) => a + v[k], 0);
+    const linhas = ordem.map(o => [o[1], v[o[0]] || 0, o[2]]).concat(outros ? [['Outros', outros, '--hub-cat-outros']] : []);
+    return `<div class="col-6 col-lg-3"><div class="card shadow-sm rounded-3 h-100 p-3">
+      <div class="text-uppercase small fw-bold text-muted mb-2">Vínculo</div>
+      ${linhas.map(([rot, q, cor]) => { const p = total ? q / total * 100 : 0; return `
+        <div class="mb-1" title="${this.n(q)} pessoas">
+          <div class="d-flex justify-content-between small"><span>${rot}</span><b>${p < 1 && q ? '<1' : Math.round(p)}%</b></div>
+          <div style="background: #eef1f5; border-radius: 4px; height: 8px;"><div style="width: ${Math.max(p, q ? 1 : 0)}%; height: 8px; border-radius: 4px; background: var(${cor});"></div></div>
+        </div>`; }).join('')}
+      <div class="small text-muted mt-1">dos ${this.n(total)} vínculos ativos</div></div></div>`;
+  }
+  renderPainelAtivos() {
+    const a = this.painel.ativos, L = this.painel.limites;
+    if (!a.total) { this.el('qg-painel').innerHTML = this.semDados(); return; }
+    const pct = x => Math.round(x / a.total * 100);
+    const v = a.porVinculo;
+
+    this.el('qg-painel').innerHTML = `
+      <div class="row g-3 mb-3">
+        ${this.kpi('Ativos', this.n(a.total), 'vínculos ativos hoje (quem tem 2 matrículas conta 2 vezes)')}
+        ${this.kpiVinculo(v, a.total)}
+        ${this.kpi('Temporários a vencer', this.n(a.temporarios180), `contratos que terminam em até ${L.diasContrato} dias${a.temporarios90 ? ` · <b class="text-danger">${a.temporarios90} em até 90 dias</b>` : ''}`, a.temporarios90 > 0)}
+        ${this.kpi('55 anos ou mais', pct(a.n55) + '%', `${this.n(a.n55)} pessoas que podem se aposentar nos próximos anos`)}
+      </div>
+      <div class="row g-3 mb-3">${this.cardsDiversidade(a)}</div>
+      <div class="row g-3 mb-3">
+        ${this.pergunta('Onde estão as pessoas?', 'Ativos por lotação, das maiores para as menores. Clique numa barra para ver só aquela lotação.', this.canvas('qg-g-lotacao', 420), 'col-lg-6')}
+        ${this.pergunta('Quem são?', 'Divisão dos ativos por categoria profissional.', this.canvas('qg-g-categoria', 420), 'col-lg-6')}
+      </div>
+      <div class="row g-3">
+        ${this.pergunta('O quadro está crescendo ou encolhendo?', 'Admissões (verde) e desligamentos (laranja) por ano. Verde acima do laranja = quadro crescendo. * = ano em andamento.', this.canvas('qg-g-admdesl', 260), 'col-12')}
+      </div>`;
+
+    this.barras('qg-g-lotacao', a.porLotacao.filter(l => l.nome !== 'Não informada'), { rotulo: 'Ativos', aoClicar: nome => this.filtrarLotacao(nome) });
+
+    const cats = Object.keys(a.porCategoria).sort((x, y) => a.porCategoria[y] - a.porCategoria[x]);
+    this.grafico('qg-g-categoria', {
+      type: 'doughnut',
+      data: { labels: cats, datasets: [{ data: cats.map(c => a.porCategoria[c]), backgroundColor: cats.map(c => corHub(QG_COR_CATEGORIA[c] || '--hub-cat-outros')), borderColor: '#fff', borderWidth: 2 }] },
+      options: { cutout: '58%', plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } }, tooltip: { callbacks: { label: c => `${c.label}: ${this.n(c.raw)} (${pct(c.raw)}%)` } } } }
+    });
+
+    const anos = Object.keys(a.admDesl), anoAtual = String(new Date().getFullYear());
+    this.grafico('qg-g-admdesl', {
+      type: 'line',
+      data: { labels: anos.map(y => y === anoAtual ? y + '*' : y), datasets: [
+        { label: 'Admissões', data: anos.map(y => a.admDesl[y].admissoes), borderColor: corHub('--hub-cat-2'), backgroundColor: corHub('--hub-cat-2'), borderWidth: 2, pointRadius: 4, tension: 0.2 },
+        { label: 'Desligamentos', data: anos.map(y => a.admDesl[y].desligamentos), borderColor: corHub('--hub-cat-4'), backgroundColor: corHub('--hub-cat-4'), borderWidth: 2, pointRadius: 4, tension: 0.2 }] },
+      options: { scales: { x: { grid: { display: false } }, y: { grid: this.grade(), beginAtZero: true, ticks: { precision: 0 } } }, interaction: { mode: 'index', intersect: false }, plugins: { legend: { position: 'bottom' } } }
+    });
+  }
+
+  // ============================================================ ATIVOS — DADOS
+  // Quantitativo por tipo de vínculo — formato do "Quadro 8" (hospital inteiro, ignora filtros). MS e SES digitados.
+  // Menu próprio: DIVGP › Quantitativo por Vínculo (#divgp-vinculos-conteudo)
+  carregarVinculos() {
+    const alvo = this.el('divgp-vinculos-conteudo');
+    alvo.innerHTML = `<div class="row g-3"><div class="col-xl-6" id="qg-vinculos">${this.carregando('Contando por vínculo...')}</div>
+      <div class="col-xl-6" id="qg-especialidades">${this.carregando('Contando por cargo/especialidade...')}</div></div>`;
+    this.carregarEspecialidades('ativos');
+    google.script.run.withSuccessHandler(q => this.renderQuadroVinculos(q))
+      .withFailureHandler(e => this.el('qg-vinculos').innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`).getQuadroPorVinculo();
+  }
+
+  // Cargo/especialidade (coluna H do CNES) — Ativos ou Desligados (todos os desligados do CNES)
+  carregarEspecialidades(situacao, vinculo) {
+    if (situacao !== undefined) this.espSit = situacao;
+    if (vinculo !== undefined) this.espVinc = vinculo;
+    google.script.run.withSuccessHandler(q => this.renderEspecialidades(q))
+      .withFailureHandler(e => this.el('qg-especialidades').innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`).getQuadroPorEspecialidade(this.espSit || 'ativos', this.espVinc || '');
+  }
+
+  renderEspecialidades(q) {
+    if (q) this.espDados = q; else q = this.espDados;
+    const ordem = this.espOrdem || 'qtd';
+    const linhas = ordem === 'az' ? q.linhas.slice().sort((a, b) => a.cargo.localeCompare(b.cargo, 'pt-BR')) : q.linhas;
+    const total = q.linhas.reduce((a, l) => a + l.qtd, 0), at = q.situacao === 'ativos';
+    const grupo = (atual, opcoes, acao) => `<div class="btn-group">${opcoes.map(([v, rot]) => `<button class="btn btn-sm ${atual === v ? 'btn-primary' : 'btn-outline-primary'}" onclick="${acao(v)}">${rot}</button>`).join('')}</div>`;
+    const rotV = { '': 'todos os vínculos', ebserh: 'CLT Ebserh (efetivos e temporários)', rju: 'RJU (FUB)' }[q.vinculo || ''];
+    this.el('qg-especialidades').innerHTML = this.card('Quantitativo de profissionais por cargo/especialidade', `
+      <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+        ${grupo(q.situacao, [['ativos', 'Ativos'], ['desligados', 'Desligados']], v => `App.quadro.carregarEspecialidades('${v}')`)}
+        ${grupo(q.vinculo || '', [['', 'Todos'], ['ebserh', 'CLT Ebserh'], ['rju', 'RJU']], v => `App.quadro.carregarEspecialidades(undefined, '${v}')`)}
+        ${grupo(ordem, [['qtd', 'Maior quantidade'], ['az', 'A–Z']], v => `App.quadro.espOrdem='${v}'; App.quadro.renderEspecialidades()`)}
+        <input type="search" class="form-control form-control-sm" style="max-width: 260px;" placeholder="Buscar (ex.: Medico, Psiquiatria)..." oninput="PainelBase.filtrar('qg-tab-especialidade', this.value)">
+      </div>
+      <div style="max-height: 520px; overflow:auto;"><table class="table table-sm table-bordered mb-1 align-middle" id="qg-tab-especialidade">
+        <thead class="table-light" style="position: sticky; top: 0;"><tr><th>Cargo / especialidade</th><th>Quantidade</th></tr></thead>
+        <tbody>${linhas.map(l => `<tr><td>${/\(RJU\)/i.test(l.cargo) ? esc(l.cargo.replace(/\s*\(RJU\)\s*/i, ' ').trim()) + ' <span class="badge bg-warning text-dark">RJU</span>' : esc(l.cargo)}</td><td>${this.n(l.qtd)}</td></tr>`).join('')}
+          <tr><td class="fw-bold">Total Geral</td><td class="fw-bold">${this.n(total)}</td></tr></tbody>
+      </table></div>
+      <div class="small text-muted">${at ? 'Ativos' : 'Todos os desligados registrados no CNES'} · ${rotV} · último CNES importado · ${this.n(q.linhas.length)} cargos/especialidades (coluna H do CNES). Etiqueta <span class="badge bg-warning text-dark">RJU</span> = servidor da FUB. CLT Ebserh = efetivos e temporários.</div>`,
+      `<button class="btn btn-sm btn-light" onclick="Exportador.copiarTabelaSimples('qg-tab-especialidade')"><i class="bi bi-clipboard me-1"></i>Copiar</button>`);
+  }
+
+  renderQuadroVinculos(q) {
+    const meses = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+    const [mm, aa] = q.mesFonte.split('/');
+    const total = q.linhas.reduce((a, l) => a + (l.qtd || 0), 0);
+    const faltam = q.linhas.filter(l => l.manual && l.qtd === null).map(l => l.vinculo);
+    const val = v => q.linhas.filter(l => l.vinculo === v)[0].qtd;
+    this.el('qg-vinculos').innerHTML = this.card('Quantitativo de profissionais por tipo de vínculo', `
+      <table class="table table-sm table-bordered mb-1 align-middle" id="qg-tab-vinculo" style="max-width: 560px;">
+        <thead><tr><th>Vínculo</th><th>Quantidade</th></tr></thead>
+        <tbody>${q.linhas.map(l => `<tr><td>${esc(l.vinculo)}${l.foraDoModelo ? ' <span class="badge bg-warning text-dark">fora do modelo</span>' : ''}</td><td>${l.qtd === null ? '<span class="text-danger">a informar</span>' : this.n(l.qtd)}</td></tr>`).join('')}
+          <tr><td class="fw-bold">Total Geral</td><td class="fw-bold">${this.n(total)}</td></tr></tbody>
+      </table>
+      <div class="small text-muted mb-3">Fonte: HUB-UnB (${meses[Number(mm) - 1]}/${aa}) · ativos do último CNES importado, hospital inteiro (o mês da fonte é o mês atual). ${(q.linhas.filter(l => l.vinculo === 'FUB')[0] || {}).rjuCnes !== undefined ? `FUB = ${this.n(q.linhas.filter(l => l.vinculo === 'FUB')[0].rjuCnes)} RJU do CNES − ${this.n(val('MS') || 0)} do MS − ${this.n(val('SES') || 0)} da SES (os servidores do MS e da SES constam como RJU no CNES).` : 'FUB = RJU do CNES (MS e SES, quando informados, são descontados daqui).'}</div>
+      ${faltam.length ? `<div class="alert alert-warning small py-2">Falta informar: <b>${faltam.join(' e ')}</b> (não vêm no CNES). O total ainda não os inclui.</div>` : ''}
+      <div class="d-flex flex-wrap gap-2 align-items-end">
+        <div><label class="form-label small text-muted mb-0">MS (Ministério da Saúde)</label><input type="number" min="0" id="qg-ms" class="form-control form-control-sm" style="width: 120px;" value="${val('MS') === null ? '' : val('MS')}"></div>
+        <div><label class="form-label small text-muted mb-0">SES (Secretaria de Saúde do DF)</label><input type="number" min="0" id="qg-ses" class="form-control form-control-sm" style="width: 120px;" value="${val('SES') === null ? '' : val('SES')}"></div>
+        <button class="btn btn-sm btn-primary" onclick="App.quadro.salvarVinculosManuais(this)"><i class="bi bi-save me-1"></i>Salvar MS e SES</button>
+      </div>`, `<button class="btn btn-sm btn-light" onclick="Exportador.copiarTabelaSimples('qg-tab-vinculo')"><i class="bi bi-clipboard me-1"></i>Copiar</button>`);
+  }
+
+  salvarVinculosManuais(btn) {
+    btn.disabled = true;
+    google.script.run.withSuccessHandler(q => this.renderQuadroVinculos(q))
+      .withFailureHandler(e => { btn.disabled = false; alert('Não foi possível salvar: ' + e.message); })
+      .salvarQuadroVinculoManual(this.el('qg-ms').value, this.el('qg-ses').value);
+  }
+
+  renderDadosAtivos() {
+    const t = this.painel.ativos.tabelaLotacao;
+    this.el('qg-dados').innerHTML = `
+      <div class="row g-3 mb-4"><div class="col-12">
+        ${this.card('Indicadores por lotação', `
+          <input type="search" class="form-control form-control-sm mb-2" placeholder="Buscar lotação..." oninput="PainelBase.filtrar('qg-tab-lotacao', this.value)">
+          <div style="max-height: 420px; overflow:auto;"><table class="table table-sm table-hover mb-0 align-middle" id="qg-tab-lotacao">
+            <thead class="table-light"><tr><th>Lotação</th><th class="text-end">Ativos</th><th class="text-end">% mulheres</th><th class="text-end">Idade média</th><th class="text-end">% 55+</th><th class="text-end">Temporários</th><th class="text-end">Chefias</th><th class="text-end">Pessoas por chefia</th></tr></thead>
+            <tbody>${t.map(l => `<tr><td>${esc(l.lotacao)}</td><td class="text-end fw-bold">${this.n(l.ativos)}</td><td class="text-end">${l.ativos >= 3 ? l.pctMulheres + '%' : '—'}</td><td class="text-end">${l.ativos >= 3 && l.idadeMedia ? l.idadeMedia : '—'}</td><td class="text-end ${l.pct55 > this.painel.limites.pct55Lotacao ? 'text-danger fw-bold' : ''}">${l.ativos >= 3 ? l.pct55 + '%' : '—'}</td><td class="text-end">${this.n(l.temporarios)}</td><td class="text-end">${l.chefias}</td><td class="text-end">${l.amplitude || '—'}</td></tr>`).join('')}</tbody>
+          </table></div>`, `<button class="btn btn-sm btn-light" onclick="Exportador.copiarTabelaSimples('qg-tab-lotacao')"><i class="bi bi-clipboard me-1"></i>Copiar</button>`)}
+      </div></div>
+      <div class="mb-4">${this.htmlAcompanhamentoAtivos()}</div>
+      <div id="qg-listas-ativos"><div class="text-muted small"><div class="spinner-border spinner-border-sm"></div> Carregando listas nominais...</div></div>`;
+
+    const lot = this.filtros.lotacao;
+    google.script.run
+      .withSuccessHandler(resumo => { this.resumoGlobal = resumo; this.renderListasAtivos(resumo); })
+      .withFailureHandler(e => this.el('qg-listas-ativos').innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`)
+      .getDadosQuadroGeral(lot);
+  }
+
+  renderListasAtivos(resumo) {
+    const alvo = this.el('qg-listas-ativos'); if (!alvo) return;
+    const aviso = (this.filtros.categoria !== 'Todos' || this.filtros.vinculo !== 'Todos') ? '<div class="small text-muted mb-2"><i class="bi bi-info-circle"></i> As listas abaixo respeitam apenas o filtro de lotação.</div>' : '';
+    const cargosUnicos = [...new Set(resumo.especialidades.map(e => e.cargo))].filter(c => c !== '').sort();
+    const opcoesCargos = '<option value="Todos">Todos os cargos</option>' + cargosUnicos.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    alvo.innerHTML = `${aviso}
+      <div class="row mb-4"><div class="col-12"><div class="card shadow-sm rounded-3 p-0">
+        <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+          <h6 class="mb-0">⭐ Chefias e ocupantes de cargos de gestão</h6>
+          <div class="d-flex align-items-center gap-2">
+            <input type="text" id="inputBuscaChefia" class="form-control form-control-sm" placeholder="Buscar nome ou lotação..." style="width: 250px;">
+            <span class="badge bg-light text-dark" id="badgeChefiasCount">${resumo.chefias.length} encontrados</span>
+          </div></div>
+        <div class="card-body p-0" style="max-height: 350px; overflow-y: auto;">
+          <table class="table table-sm table-hover mb-0 align-middle"><thead class="table-light"><tr><th>Nome</th><th>Função / Chefia</th><th>Cargo</th><th>Lotação</th><th>Contato</th></tr></thead><tbody id="tbody-chefias"></tbody></table>
+        </div></div></div></div>
+
+      <div class="row mb-4"><div class="col-12"><div class="card shadow-sm rounded-3 p-0">
+        <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+          <h6 class="mb-0">🩺 Profissionais por especialidade</h6>
+          <div class="d-flex align-items-center gap-2">
+            <input type="text" id="inputBuscaEspecialidade" class="form-control form-control-sm" placeholder="Pesquisar nome ou especialidade..." style="width: 230px;">
+            <select id="selectBuscaCargo" class="form-select form-select-sm" style="width: 220px;">${opcoesCargos}</select>
+            <span class="badge bg-light text-dark" id="badgeEspecialidadesCount">${resumo.especialidades.length} profissionais</span>
+          </div></div>
+        <div class="card-body p-0" style="max-height: 350px; overflow-y: auto;">
+          <table class="table table-sm table-hover mb-0 align-middle"><thead class="table-light"><tr><th>Nome</th><th>Especialidade</th><th>Cargo</th><th>Lotação</th></tr></thead><tbody id="tbody-especialidades"></tbody></table>
+        </div></div></div></div>
+
+      <div class="row mb-4"><div class="col-12"><div class="card shadow-sm rounded-3 p-0">
+        <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+          <h6 class="mb-0">👔 Força de trabalho por cargo (agrupado por lotação)</h6>
+          <div class="d-flex align-items-center gap-2">
+            <select id="selectBuscaCargoGrupo" class="form-select form-select-sm" style="width: 300px;"></select>
+            <span class="badge bg-light text-dark" id="badgeCargoTotal">0 pessoas</span>
+          </div></div>
+        <div class="card-body p-3" style="max-height: 450px; overflow-y: auto; background-color: var(--hub-fundo);" id="container-cargos-agrupados"></div>
+      </div></div></div>`;
+
+    this.renderTabelaChefias(resumo.chefias);
+    this.renderTabelaEspecialidades(resumo.especialidades);
+    this.renderPainelCargosUnicos();
+    this.el('inputBuscaChefia').addEventListener('keyup', () => this.filtrarChefias());
+    this.el('inputBuscaEspecialidade').addEventListener('keyup', () => this.filtrarEspecialidades());
+    this.el('selectBuscaCargo').addEventListener('change', () => this.filtrarEspecialidades());
+  }
+
+  // ---- listas nominais (herdadas do painel anterior) ----
+  renderPainelCargosUnicos() {
+    const select = this.el('selectBuscaCargoGrupo');
+    const cargos = Object.keys(this.resumoGlobal.mapaCargos).sort();
+    if (cargos.length === 0) return;
+    select.innerHTML = cargos.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    select.addEventListener('change', (e) => this.atualizarListaCargos(e.target.value));
+    this.atualizarListaCargos(cargos[0]);
+  }
+
+  atualizarListaCargos(cargoSelecionado) {
+    const container = this.el('container-cargos-agrupados');
+    const badge = this.el('badgeCargoTotal');
+    const dadosCargo = this.resumoGlobal.mapaCargos[cargoSelecionado];
+    if (!dadosCargo) { container.innerHTML = ''; badge.innerText = '0 pessoas'; return; }
+    badge.innerText = dadosCargo.total + (dadosCargo.total === 1 ? ' pessoa' : ' pessoas');
+    const lotacoes = Object.keys(dadosCargo.lotacoes).sort((a, b) => dadosCargo.lotacoes[b].length - dadosCargo.lotacoes[a].length);
+    container.innerHTML = '<div class="accordion" id="accordionCargos">' + lotacoes.map((lot, i) => {
+      const nomes = dadosCargo.lotacoes[lot].slice().sort();
+      return `<div class="accordion-item mb-2 border-0 shadow-sm">
+          <h2 class="accordion-header"><button class="accordion-button collapsed py-2 text-primary fw-bold" type="button" data-bs-toggle="collapse" data-bs-target="#collapseCargo${i}">📍 ${esc(lot)} <span class="badge bg-secondary ms-2">${nomes.length}</span></button></h2>
+          <div id="collapseCargo${i}" class="accordion-collapse collapse" data-bs-parent="#accordionCargos"><div class="accordion-body bg-light border border-top-0 pt-2 pb-3"><div class="row px-2">
+            ${nomes.map(n => `<div class="col-lg-4 col-md-6 text-truncate mb-1"><small>• ${esc(n)}</small></div>`).join('')}
+          </div></div></div></div>`;
+    }).join('') + '</div>';
+  }
+
+  filtrarChefias() {
+    const termo = this.el('inputBuscaChefia').value.toLowerCase();
+    const filtrados = this.resumoGlobal.chefias.filter(c => c.nome.toLowerCase().includes(termo) || c.lotacao.toLowerCase().includes(termo));
+    this.el('badgeChefiasCount').innerText = filtrados.length + ' encontrados';
+    this.renderTabelaChefias(filtrados);
+  }
+
+  filtrarEspecialidades() {
+    const termo = this.el('inputBuscaEspecialidade').value.toLowerCase();
+    const cargo = this.el('selectBuscaCargo').value;
+    const filtrados = this.resumoGlobal.especialidades.filter(e =>
+      (e.nome.toLowerCase().includes(termo) || e.especialidade.toLowerCase().includes(termo)) && (cargo === 'Todos' || e.cargo === cargo));
+    this.el('badgeEspecialidadesCount').innerText = filtrados.length + ' profissionais';
+    this.renderTabelaEspecialidades(filtrados);
+  }
+
+  renderTabelaChefias(lista) {
+    const tbody = this.el('tbody-chefias'); if (!tbody) return;
+    tbody.innerHTML = lista.map(c => `<tr><td class="fw-bold">${esc(c.nome)}</td><td><span class="badge bg-warning text-dark">${esc(c.funcao)}</span></td><td><small>${esc(c.cargo)}</small></td><td><small>${esc(c.lotacao)}</small></td><td class="text-primary fw-bold">${esc(c.telefone)}</td></tr>`).join('') || '<tr><td colspan="5" class="text-center text-muted">Nenhum registro encontrado.</td></tr>';
+  }
+
+  renderTabelaEspecialidades(lista) {
+    const tbody = this.el('tbody-especialidades'); if (!tbody) return;
+    tbody.innerHTML = lista.map(e => `<tr><td class="fw-bold">${esc(e.nome)}</td><td><span class="badge bg-info text-dark">${esc(e.especialidade)}</span></td><td><small>${esc(e.cargo)}</small></td><td><small>${esc(e.lotacao)}</small></td></tr>`).join('') || '<tr><td colspan="4" class="text-center text-muted">Nenhum profissional encontrado com estes filtros.</td></tr>';
+  }
+
+  // Acompanhamento (D68: sem aviso) — fica na aba Dados, a pedido do usuário (21/10/2026)
+  htmlAcompanhamentoAtivos() {
+    const g = this.painel.ativos.gatilhos, L = this.painel.limites;
+    return `<h6 class="fw-bold mb-2 mt-1"><i class="bi bi-binoculars me-1"></i>Acompanhamento</h6><div class="row g-3">
+      ${this.acao('bi-hourglass-split', `Contratos temporários vencendo (até ${L.diasContrato} dias)`,
+        'avisar a chefia da lotação e abrir SEI de prorrogação ou reposição. Etiqueta vermelha = até 90 dias.',
+        ['Nome', 'Lotação', 'Fim do contrato', 'Dias'],
+        g.temporarios.map(t => [`${esc(t.nome)}<div class="text-muted">${esc(t.cargo)}</div>`, esc(t.lotacao), this.data(t.fim), `<span class="badge ${t.dias <= 90 ? 'bg-danger' : 'bg-warning text-dark'}">${t.dias}</span>`]),
+        'Nenhum contrato vencendo no período.')}
+      ${this.acao('bi-person-x', `Lotações sem chefia (${g.chefia.filter(c => !c.chefias).length})`,
+        'confirmar com a gerência se a chefia existe e pedir o cadastro da função no sistema (ou registrar o chefe interino na lista de Usuários).',
+        ['Lotação', 'Ativos'],
+        g.chefia.filter(c => !c.chefias).map(c => [esc(c.lotacao), this.n(c.ativos)]),
+        'Todas as lotações têm chefia cadastrada.')}
+      ${this.acao('bi-diagram-3', `Lotações com mais de ${L.amplitudeMax} pessoas por chefia (${g.chefia.filter(c => c.chefias).length})`,
+        'avaliar com a gerência se a equipe precisa de chefia intermediária (setor/unidade) ou de redistribuição.',
+        ['Lotação', 'Ativos', 'Chefias', 'Pessoas por chefia'],
+        g.chefia.filter(c => c.chefias).map(c => [esc(c.lotacao), this.n(c.ativos), this.n(c.chefias), `<b>${Math.round(c.ativos / c.chefias)}</b>`]),
+        `Nenhuma lotação acima de ${L.amplitudeMax} pessoas por chefia.`)}
+    </div>`;
+  }
+
+  renderAcoesAtivos() {
+    this.el('qg-acoes').innerHTML = '<div class="alert alert-light border small mb-0"><i class="bi bi-info-circle me-1"></i>Nenhuma ação com aviso para Ativos. O acompanhamento (contratos temporários vencendo, lotações sem chefia e com mais de 40 pessoas por chefia) está na aba <b>Dados</b>.</div>';
+  }
+
+
+  // ============================================================ DESLIGADOS
+  renderPainelDesligados() {
+    const d = this.painel.desligados;
+    const periodo = d.semestres.length ? `${d.semestres[0]} a ${d.semestres[d.semestres.length - 1]}` : '';
+    const parcial = d.semestres.indexOf(d.semestreAtual) !== -1;
+    if (!d.total) { this.el('qg-painel').innerHTML = this.semDados(`Nenhum desligamento em ${periodo}.`); return; }
+
+    let variacao = 'sem período anterior para comparar';
+    if (d.totalAnterior) {
+      const v = Math.round((d.total - d.totalAnterior) / d.totalAnterior * 100);
+      variacao = `<span class="${v > 0 ? 'text-danger' : 'text-success'} fw-bold">${v > 0 ? '▲' : '▼'} ${Math.abs(v)}%</span> em relação ao período anterior (${this.n(d.totalAnterior)})`;
+    }
+    const lot = d.lotacoes.find(l => l.nome !== 'Não informada');
+    const semLotacao = (d.lotacoes.find(l => l.nome === 'Não informada') || { total: 0 }).total;
+    const rotSem = s => s === d.semestreAtual ? s + '*' : s;
+
+    this.el('qg-painel').innerHTML = `
+      <div class="small text-muted mb-2">Período: <b>${periodo}</b>${parcial ? ` · <b>${d.semestreAtual}*</b> ainda está em andamento` : ''}</div>
+      <div class="row g-3 mb-3">
+        ${this.kpi('Desligados', this.n(d.total), variacao, d.totalAnterior && d.total > d.totalAnterior)}
+        ${this.kpi('Turnover', this.pct(d.turnover), 'por semestre: de cada 100 pessoas, quantas saíram')}
+        ${this.kpi('Lotação com mais saídas', lot ? this.n(lot.total) : '—', lot ? esc(lot.nome) : '')}
+        ${this.kpi('Tempo médio de casa', d.tempoCasaMedio === null ? '—' : String(d.tempoCasaMedio).replace('.', ',') + ' anos', d.precocePct === null ? 'quanto tempo a pessoa ficou antes de sair' : `quanto tempo ficaram antes de sair · ${d.precocePct}% saíram com menos de 1 ano`, d.precocePct > this.painel.limites.precocePct)}
+      </div>
+      <div class="row g-3 mb-3">
+        ${this.pergunta('Como evoluiu o turnover?', 'Ano a ano, de cada 100 pessoas do quadro, quantas saíram (linha) e quantas saídas houve (barras). Não depende do filtro de semestres; os filtros de lotação, categoria e vínculo valem. * = ano em andamento.', this.canvas('qg-g-anual', 300), 'col-12')}
+      </div>
+      <div class="row g-3 mb-3">
+        ${this.pergunta('Onde saíram?', `Lotações com mais desligamentos no período. Clique numa barra para ver só aquela lotação.${semLotacao ? ` ${this.n(semLotacao)} desligados estão sem lotação no sistema e não aparecem aqui.` : ''}`, this.canvas('qg-g-lot', 380), 'col-12')}
+      </div>
+      <div class="row g-3">
+        ${this.pergunta('Quando saíram?', `Desligamentos por semestre.${parcial ? ' * = semestre em andamento, ainda incompleto.' : ''}`, this.canvas('qg-g-sem', 340), 'col-lg-5')}
+        ${this.pergunta('Quais cargos?', 'Cargos com mais desligamentos no período.', this.canvas('qg-g-cargo', 340), 'col-lg-7')}
+      </div>
+      <div class="small text-muted mt-3"><i class="bi bi-info-circle me-1"></i>Quem são as pessoas: aba <b>Dados</b>.</div>`;
+
+    const an = d.anual || [];
+    this.grafico('qg-g-anual', {
+      data: { labels: an.map(x => x.ano + (x.parcial ? '*' : '')), datasets: [
+        { type: 'line', label: 'Turnover (%)', data: an.map(x => x.taxa), borderColor: corHub('--hub-vermelho'), backgroundColor: corHub('--hub-vermelho'), tension: 0.25, pointRadius: 4, yAxisID: 'y1', order: 1 },
+        { type: 'bar', label: 'Desligamentos', data: an.map(x => x.saidas), backgroundColor: an.map(x => x.parcial ? corHub('--hub-azul', 0.4) : corHub('--hub-azul', 0.8)), borderRadius: 3, yAxisID: 'y', order: 2 }] },
+      options: { scales: { x: { grid: { display: false } }, y: { grid: this.grade(), beginAtZero: true, ticks: { precision: 0 }, title: { display: true, text: 'Desligamentos' } },
+          y1: { position: 'right', grid: { display: false }, beginAtZero: true, ticks: { callback: v => v + '%' }, title: { display: true, text: 'Turnover' } } },
+        plugins: { legend: { position: 'bottom', labels: { boxWidth: 12 } },
+          tooltip: { callbacks: { afterBody: it => { const x = an[it[0].dataIndex]; return `Quadro médio: ${this.n(x.quadroMedio)} · ${String(x.taxa).replace('.', ',')}%${x.parcial ? ' (ano em andamento)' : ''}`; } } } } }
+    });
+    this.grafico('qg-g-sem', {
+      type: 'bar',
+      data: { labels: d.semestres.map(rotSem), datasets: [{ label: 'Desligamentos', data: d.semestres.map(s => d.porSemestre[s]),
+        backgroundColor: d.semestres.map(s => s === d.semestreAtual ? corHub('--hub-azul', 0.4) : corHub('--hub-azul')), borderRadius: 3 }] },
+      options: { scales: { x: { grid: { display: false } }, y: { grid: this.grade(), beginAtZero: true, ticks: { precision: 0 } } }, plugins: { legend: { display: false } } }
+    });
+    this.barras('qg-g-lot', d.lotacoes.filter(l => l.nome !== 'Não informada'), { max: 10, rotulo: 'Desligamentos', maxRotulo: 80, aoClicar: nome => this.filtrarLotacao(nome) });
+    this.barras('qg-g-cargo', d.cargos, { max: 10, rotulo: 'Desligamentos', cor: '--hub-cat-3' });
+  }
+
+  renderAcoesDesligados() {
+    const g = this.painel.desligados.gatilhos, L = this.painel.limites;
+    this.el('qg-acoes').innerHTML = `<div class="row g-3">
+      ${this.acao('bi-arrow-repeat', `Lotações com rotatividade alta (acima de ${L.turnoverSemestre}% por semestre)`,
+        'reunião com a chefia da lotação e entrevista de desligamento com quem sai.',
+        ['Lotação', 'Saídas', 'Turnover'],
+        g.rotatividade.map(r => [esc(r.lotacao), this.n(r.saidas), `<b class="text-danger">${this.pct(r.taxa)}</b>`]),
+        'Nenhuma lotação acima do limite no período.')}
+      ${this.acao('bi-door-open', `Cargos com saída precoce (mais de ${L.precocePct}% saíram com menos de 1 ano)`,
+        'UDP revisar a seleção e a integração desses cargos.',
+        ['Cargo', 'Saídas', 'Saíram com < 1 ano'],
+        g.precoce.map(c => [esc(c.cargo), this.n(c.saidas), `<b class="text-danger">${c.precocePct}%</b>`]),
+        'Nenhum cargo acima do limite no período.')}
+    </div>`;
+  }
+
+  // ============================================================ DADOS (lista de pessoas)
+  carregarLista() {
+    const visao = this.visao;
+    const titulo = 'Quem saiu no período — com os filtros acima, do mais recente para o mais antigo.';
+    this.el('qg-dados').innerHTML = `<div class="card shadow-sm rounded-3"><div class="card-header"><h6 class="mb-0">${visao === 'ativos' ? 'Ativos' : 'Desligados'}</h6></div>
+      <div class="card-body"><div class="small text-muted mb-2"><i class="bi bi-shield-lock me-1"></i>${titulo} Contém dados pessoais: uso interno.</div><div id="qg-lista">${this.carregando('Carregando lista...')}</div></div></div>`;
+
+    google.script.run
+      .withSuccessHandler(linhas => {
+        if (this.visao !== visao) return; // usuário trocou de visão enquanto carregava
+        const colunas = visao === 'ativos'
+          ? [{ campo: 'nome', titulo: 'Nome', formato: (v, l) => esc(v) + (l.funcao ? ` <span class="badge bg-warning text-dark">${esc(l.funcao)}</span>` : '') },
+             { campo: 'matricula', titulo: 'Matrícula' }, { campo: 'cargo', titulo: 'Cargo' }, { campo: 'lotacao', titulo: 'Lotação' }, { campo: 'vinculo', titulo: 'Vínculo' }]
+          : [{ campo: 'nome', titulo: 'Nome' }, { campo: 'matricula', titulo: 'Matrícula' }, { campo: 'cargo', titulo: 'Cargo' }, { campo: 'lotacao', titulo: 'Lotação' },
+             { campo: 'data', titulo: 'Data', formato: v => this.data(v) }, { campo: 'motivo', titulo: 'Motivo' },
+             { campo: 'tempoCasa', titulo: 'Tempo de casa', alinhar: 'dir', formato: v => v === null ? '—' : String(v).replace('.', ',') + ' anos' }];
+        this.lista('qg-lista', 'qg-tab-pessoas', colunas, linhas, visao === 'ativos' ? 'Nenhum ativo com esses filtros.' : 'Nenhum desligamento no período.');
+      })
+      .withFailureHandler(e => this.el('qg-lista').innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`)
+      .getListaQuadroGeral(this.filtros, visao);
+  }
+}
+</script>

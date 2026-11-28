@@ -1,0 +1,101 @@
+<!--
+  ============================================================================
+  HUB › Peças de tela — TELA (roda no navegador)
+  ============================================================================
+  PainelBase: número (kpi), gráfico-pergunta, ranking em barras, lista de pessoas, item de Plano de Ação. Todo relatório estende esta classe.
+  Mapa completo do projeto: ARQUITETURA.md
+-->
+<script>
+// ============================================================================
+// PEÇAS PADRÃO DE TELA — todo módulo do HUB estende PainelBase
+// Padrão: até 4 números · até 3 gráficos (título = pergunta + "como ler") · lista de pessoas · Plano de Ação
+// ============================================================================
+class PainelBase {
+  constructor() { this.graficos = []; }
+
+  el(id) { return document.getElementById(id); }
+  // Número inteiro formatado; 1 e 2 viram "<3" quando a tela é agregada
+  n(v, protegido) { if (v === null || v === undefined) return '—'; return (protegido && v > 0 && v < 3) ? '<3' : Number(v).toLocaleString('pt-BR'); }
+  pct(v) { return v === null || v === undefined ? '—' : String(v).replace('.', ',') + '%'; }
+  data(iso) { return iso ? iso.split('-').reverse().join('/') : '—'; }
+  semDados(msg) { return `<div class="alert alert-light border text-muted mb-0">${msg || 'Sem dados para os filtros selecionados.'}</div>`; }
+  carregando(msg) { return `<div class="py-4 text-muted"><div class="spinner-border spinner-border-sm text-primary"></div> ${msg || 'Carregando...'}</div>`; }
+
+  // Número do topo: título, valor e uma frase que diz o que significa
+  kpi(titulo, valor, frase, alerta) {
+    return `<div class="col-6 col-lg-3"><div class="card shadow-sm rounded-3 h-100 p-3 ${alerta ? 'border-start border-4 border-warning' : ''}">
+      <div class="text-uppercase small fw-bold text-muted">${titulo}</div>
+      <div class="fs-2 fw-bold" style="font-family: var(--hub-fonte-titulo); color: var(--hub-azul);">${valor}</div>
+      <div class="small text-muted">${frase || ''}</div></div></div>`;
+  }
+
+  // Bloco de gráfico: o título é a pergunta que ele responde; "comoLer" explica em uma linha
+  pergunta(titulo, comoLer, corpo, coluna) {
+    return `<div class="${coluna || 'col-lg-4'}"><div class="card shadow-sm rounded-3 h-100">
+      <div class="card-header"><h6 class="mb-0">${titulo}</h6></div>
+      <div class="card-body"><div class="small text-muted mb-2">${comoLer}</div>${corpo}</div></div></div>`;
+  }
+  // Card simples com título (e botões opcionais no cabeçalho)
+  card(titulo, corpo, extraHeader) {
+    return `<div class="card shadow-sm rounded-3 h-100"><div class="card-header d-flex justify-content-between align-items-center gap-2 flex-wrap"><h6 class="mb-0">${titulo}</h6>${extraHeader || ''}</div><div class="card-body">${corpo}</div></div>`;
+  }
+  canvas(id, altura) { return `<div style="position: relative; height: ${altura || 300}px;"><canvas id="${id}"></canvas></div>`; }
+
+  destruirGraficos() { this.graficos.forEach(g => g.destroy()); this.graficos = []; }
+  grafico(id, cfg) {
+    const ctx = this.el(id); if (!ctx) return null;
+    cfg.options = Object.assign({ responsive: true, maintainAspectRatio: false, animation: false }, cfg.options || {});
+    const g = new Chart(ctx, cfg); this.graficos.push(g); return g;
+  }
+  grade() { return { color: 'rgba(0,0,0,0.06)' }; }
+
+  // Ranking em barras horizontais (top N). itens = [{nome, total}]; aoClicar(nome) opcional
+  barras(id, itens, opcoes) {
+    opcoes = opcoes || {};
+    const top = itens.slice(0, opcoes.max || 15);
+    if (!top.length) { const c = this.el(id); if (c) c.parentElement.innerHTML = this.semDados(); return; }
+    this.grafico(id, {
+      type: 'bar',
+      data: { labels: top.map(x => x.nome), datasets: [{ label: opcoes.rotulo || 'Total', data: top.map(x => x.total), backgroundColor: corHub(opcoes.cor || '--hub-azul'), borderRadius: 3 }] },
+      options: { indexAxis: 'y',
+        scales: { x: { grid: this.grade(), ticks: { precision: 0 } }, y: { grid: { display: false }, ticks: { autoSkip: false, font: { size: 10 }, callback: function (v) { const t = this.getLabelForValue(v), max = opcoes.maxRotulo || 34; return t.length > max ? t.slice(0, max - 1) + '…' : t; } } } },
+        plugins: { legend: { display: false } },
+        onClick: opcoes.aoClicar ? (e, els) => { if (els.length) opcoes.aoClicar(top[els[0].index].nome); } : undefined,
+        onHover: opcoes.aoClicar ? (e, els) => { e.native.target.style.cursor = els.length ? 'pointer' : 'default'; } : undefined }
+    });
+  }
+
+  // Lista de pessoas com busca, contador e Copiar. colunas = [{campo, titulo, formato?, alinhar?}]
+  lista(alvoId, idTabela, colunas, linhas, vazio) {
+    const alvo = this.el(alvoId); if (!alvo) return;
+    if (!linhas.length) { alvo.innerHTML = this.semDados(vazio); return; }
+    alvo.innerHTML = `
+      <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+        <input type="search" class="form-control form-control-sm" style="max-width: 320px;" placeholder="Buscar nome, cargo, lotação..."
+          oninput="PainelBase.filtrar('${idTabela}', this.value)">
+        <span class="small text-muted" id="${idTabela}-cont">${linhas.length.toLocaleString('pt-BR')} pessoas</span>
+        <button class="btn btn-sm btn-outline-primary ms-auto" onclick="Exportador.copiarTabelaSimples('${idTabela}')"><i class="bi bi-clipboard me-1"></i>Copiar para Excel</button>
+      </div>
+      <div style="max-height: 520px; overflow: auto;"><table class="table table-sm table-hover align-middle mb-0 small" id="${idTabela}">
+        <thead class="table-light" style="position: sticky; top: 0;"><tr>${colunas.map(c => `<th class="${c.alinhar === 'dir' ? 'text-end' : ''}">${c.titulo}</th>`).join('')}</tr></thead>
+        <tbody>${linhas.map(l => `<tr>${colunas.map(c => `<td class="${c.alinhar === 'dir' ? 'text-end' : ''}">${c.formato ? c.formato(l[c.campo], l) : esc(l[c.campo])}</td>`).join('')}</tr>`).join('')}</tbody>
+      </table></div>`;
+  }
+  static filtrar(idTabela, termo) {
+    const t = termo.toLowerCase(); let n = 0;
+    document.querySelectorAll(`#${idTabela} tbody tr`).forEach(tr => { const ok = tr.innerText.toLowerCase().includes(t); tr.classList.toggle('d-none', !ok); if (ok) n++; });
+    const c = document.getElementById(idTabela + '-cont'); if (c) c.innerText = n.toLocaleString('pt-BR') + ' pessoas';
+  }
+
+  // Item do Plano de Ação: o que é, o que fazer e a tabela de quem está nessa situação
+  acao(icone, titulo, oQueFazer, cabecalho, linhas, vazio, coluna) {
+    const corpo = linhas.length
+      ? `<div style="max-height: 300px; overflow:auto;"><table class="table table-sm table-hover mb-0 align-middle small"><thead class="table-light"><tr>${cabecalho.map((c, i) => `<th class="${i ? 'text-end' : ''}">${c}</th>`).join('')}</tr></thead>
+          <tbody>${linhas.map(l => `<tr>${l.map((c, i) => `<td class="${i ? 'text-end' : ''}">${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
+      : this.semDados(vazio || 'Nada pendente.');
+    return `<div class="${coluna || 'col-lg-6'}"><div class="card shadow-sm rounded-3 h-100">
+      <div class="card-header d-flex justify-content-between align-items-center"><h6 class="mb-0"><i class="bi ${icone} me-1"></i>${titulo}</h6>${linhas.length ? `<span class="badge">${linhas.length}</span>` : ''}</div>
+      <div class="card-body"><div class="small mb-2"><b>O que fazer:</b> ${oQueFazer}</div>${corpo}</div></div></div>`;
+  }
+}
+</script>

@@ -1,0 +1,77 @@
+<!--
+  ============================================================================
+  HUB › Legislação e Normas — TELA (roda no navegador)
+  ============================================================================
+  ModuloNormas → #hub-normas-conteudo. Busca por parte do nome, assunto ou tema (sem acento, sem maiúscula) nas normas
+  de Gestão de Pessoas do HU Brasil (gov.br) e mostra as últimas atualizações e o que é novo desde a leitura anterior.
+  Não busca dentro dos PDFs. Servidor: getNormas, atualizarNormas (HUB_Normas_Servidor.gs). Mapa: ARQUITETURA.md
+-->
+<script>
+class ModuloNormas extends PainelBase {
+  constructor() { super(); this.d = null; this.termo = ''; }
+
+  load() {
+    this.el('hub-normas-conteudo').innerHTML = this.carregando('Lendo a lista de normas...');
+    google.script.run.withSuccessHandler(d => { this.d = d; this.render(); })
+      .withFailureHandler(e => this.el('hub-normas-conteudo').innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`).getNormas();
+  }
+
+  atualizar() {
+    const b = this.el('nor-btn'); b.disabled = true; b.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Lendo o site (até 1 min)...';
+    google.script.run.withSuccessHandler(d => { this.d = d; this.render(); })
+      .withFailureHandler(e => { b.disabled = false; b.innerHTML = '<i class="bi bi-arrow-clockwise me-1"></i>Atualizar agora'; alert('Não foi possível atualizar: ' + e.message); }).atualizarNormas();
+  }
+
+  sem(t) { return String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
+  quando(iso) { if (!iso || iso === 'carga inicial') return '—'; const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }); }
+
+  item(i, novo) {
+    const pdf = /\.pdf(\/view)?$/i.test(i.link);
+    return `<div class="border-bottom py-2">
+      <div class="d-flex justify-content-between gap-2 flex-wrap">
+        <a href="${esc(i.link)}" target="_blank" rel="noopener" class="fw-semibold text-decoration-none"><i class="bi ${pdf ? 'bi-file-earmark-pdf' : 'bi-link-45deg'} me-1"></i>${esc(i.titulo)}</a>
+        <span class="small text-muted text-nowrap">${novo ? '<span class="badge bg-success me-1">novo</span>' : ''}${esc(i.modificado || '')}</span>
+      </div>
+      ${i.assunto ? `<div class="small">${esc(i.assunto)}</div>` : ''}
+      <div class="small text-muted"><i class="bi bi-folder2 me-1"></i>${esc(i.tema)}</div>
+    </div>`;
+  }
+
+  render() {
+    const d = this.d, itens = d.itens || [];
+    const recentes = itens.slice().sort((a, b) => String(b.modificadoISO).localeCompare(String(a.modificadoISO))).slice(0, 15);
+    const novos = itens.filter(i => i.primeiroVisto && i.primeiroVisto !== 'carga inicial')
+      .sort((a, b) => String(b.primeiroVisto).localeCompare(String(a.primeiroVisto)));
+    const temas = {}; itens.forEach(i => temas[i.tema.split(' › ')[0]] = 1);
+    this.el('hub-normas-conteudo').innerHTML = `
+      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+        <div class="small text-muted">${this.n(itens.length)} documentos em ${Object.keys(temas).length} temas · lido do site em <b>${this.quando(d.coletadoEm)}</b> ·
+          <a href="${esc(d.fonte)}" target="_blank" rel="noopener">abrir a página no gov.br <i class="bi bi-box-arrow-up-right"></i></a></div>
+        <button id="nor-btn" class="btn btn-sm btn-light border" onclick="App.normas.atualizar()"><i class="bi bi-arrow-clockwise me-1"></i>Atualizar agora</button>
+      </div>
+      <div class="p-3 bg-white shadow-sm rounded-3 border mb-3">
+        <label class="form-label fw-bold small text-muted mb-1">O que você procura? (parte do nome, assunto ou tema — ex.: férias, POP.DGP.080, frequência)</label>
+        <input id="nor-busca" type="search" class="form-control" placeholder="Digite pelo menos 2 letras..." value="${esc(this.termo)}">
+        <div class="small text-muted mt-1">A busca olha o nome, o assunto e o tema de cada documento; não lê o texto dentro dos PDFs.</div>
+        <div id="nor-resultado" class="mt-2"></div>
+      </div>
+      <div class="row g-3">
+        ${this.pergunta('O que mudou por último?', 'As 15 atualizações mais recentes no site (data de "última modificação" do gov.br).', recentes.map(i => this.item(i)).join(''), 'col-lg-7')}
+        ${this.pergunta('O que é novo no site?', 'Documentos que apareceram desde a primeira leitura do HUB.', novos.length ? novos.slice(0, 15).map(i => this.item(i, true)).join('') : this.semDados('Nada novo desde a primeira leitura.'), 'col-lg-5')}
+      </div>`;
+    const busca = this.el('nor-busca');
+    busca.addEventListener('input', () => { this.termo = busca.value; this.buscar(); });
+    this.buscar();
+  }
+
+  buscar() {
+    const alvo = this.el('nor-resultado'), t = this.sem(this.termo).trim();
+    if (t.length < 2) { alvo.innerHTML = ''; return; }
+    const partes = t.split(/\s+/);
+    const achou = this.d.itens.filter(i => { const s = this.sem(i.titulo + ' ' + i.assunto + ' ' + i.tema); return partes.every(p => s.indexOf(p) !== -1); });
+    alvo.innerHTML = achou.length
+      ? `<div class="small fw-bold mb-1">${this.n(achou.length)} resultado(s)</div><div style="max-height: 420px; overflow:auto;">${achou.map(i => this.item(i)).join('')}</div>`
+      : this.semDados('Nada encontrado. Tente outra palavra ou só parte dela.');
+  }
+}
+</script>

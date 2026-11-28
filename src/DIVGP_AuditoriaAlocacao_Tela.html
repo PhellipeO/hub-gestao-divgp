@@ -1,0 +1,97 @@
+<!--
+  ============================================================================
+  DIVGP › Auditoria de Alocação (Lotacionograma) — TELA (roda no navegador)
+  ============================================================================
+  ModuloAnalytics → #analytics-conteudo. Painel · Dados · Plano de Ação (revisto em 02/11/2026).
+  Confere se a carga semanal contratada de cada pessoa foi toda distribuída nos setores (CH1+CH2+CH3).
+  Plano de Ação = lista para a DIVGP (sem aviso por e-mail). Servidor: getDadosLotacionograma
+  (DIVGP_AuditoriaAlocacao_Servidor.gs). Mapa: ARQUITETURA.md
+-->
+<script>
+class ModuloAnalytics extends PainelBase {
+  constructor() { super(); this.d = null; }
+
+  load() {
+    const alvo = this.el('analytics-conteudo');
+    alvo.innerHTML = this.carregando('Conferindo a distribuição das horas...');
+    google.script.run
+      .withSuccessHandler(d => { this.d = d; this.render(); })
+      .withFailureHandler(e => alvo.innerHTML = `<div class="alert alert-danger">Erro: ${esc(e.message)}</div>`)
+      .getDadosLotacionograma();
+  }
+
+  h(v) { return v === null || v === undefined ? '—' : String(v).replace('.', ',') + 'h'; }
+  dif(v) { return v === null || v === undefined ? '—' : `<span class="${v < 0 ? 'text-danger' : v > 0 ? 'text-warning' : 'text-success'} fw-bold">${v > 0 ? '+' : ''}${this.h(v)}</span>`; }
+
+  render() {
+    this.destruirGraficos();
+    const d = this.d, alvo = this.el('analytics-conteudo');
+    if (!d) { alvo.innerHTML = this.semDados('A aba Lotacionograma está vazia. Coloque o arquivo na pasta do Lotacionograma e clique em Sincronizar.'); return; }
+    alvo.innerHTML = `
+      <div class="small text-muted mb-2">${this.n(d.total)} pessoas no Lotacionograma · horas por <b>semana</b> · "distribuída" = soma das horas lançadas nos setores (CH1 + CH2 + CH3)</div>
+      <ul class="nav nav-tabs mb-3" role="tablist">
+        <li class="nav-item"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#lot-painel" type="button"><i class="bi bi-bar-chart-fill me-1"></i>Painel</button></li>
+        <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#lot-dados" type="button"><i class="bi bi-table me-1"></i>Dados</button></li>
+        <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#lot-acoes" type="button"><i class="bi bi-check2-square me-1"></i>Plano de Ação</button></li>
+      </ul>
+      <div class="tab-content pb-5">
+        <div class="tab-pane fade show active" id="lot-painel">${this.htmlPainel(d)}</div>
+        <div class="tab-pane fade" id="lot-dados">${this.htmlDados(d)}</div>
+        <div class="tab-pane fade" id="lot-acoes">${this.htmlAcoes(d)}</div>
+      </div>`;
+    this.barras('lot-g-unidades', d.unidades.filter(u => u.pendentes).map(u => ({ nome: u.nome, total: u.pendentes })), { rotulo: 'Pessoas com pendência', cor: '--hub-laranja', maxRotulo: 40 });
+    this.grafico('lot-g-setores', {
+      type: 'bar',
+      data: { labels: ['Nenhum setor', '1 setor', '2 setores', '3 setores'], datasets: [{ data: [0, 1, 2, 3].map(k => d.setores[k] || 0), backgroundColor: corHub('--hub-azul'), borderRadius: 3 }] },
+      options: { scales: { x: { grid: { display: false } }, y: { grid: this.grade(), beginAtZero: true, ticks: { precision: 0 } } }, plugins: { legend: { display: false } } }
+    });
+    this.lista('lot-lista', 'lot-tab-pessoas', [
+      { campo: 'nome', titulo: 'Nome' }, { campo: 'matricula', titulo: 'Matrícula' }, { campo: 'cargo', titulo: 'Cargo' }, { campo: 'lotacao', titulo: 'Lotação atual' },
+      { campo: 'ch', titulo: 'Contratada', alinhar: 'dir', formato: v => this.h(v) }, { campo: 'dist', titulo: 'Distribuída', alinhar: 'dir', formato: v => this.h(v) },
+      { campo: 'dif', titulo: 'Diferença', alinhar: 'dir', formato: v => this.dif(v) }, { campo: 'setores', titulo: 'Setores', alinhar: 'dir' }, { campo: 'situacao', titulo: 'Situação' }, { campo: 'obs', titulo: 'Observação' }
+    ], d.pessoas);
+  }
+
+  htmlPainel(d) {
+    return `
+      <div class="row g-3 mb-3">
+        ${this.kpi('Horas todas distribuídas', this.n(d.ok), `de ${this.n(d.total)} pessoas, a carga contratada bate com a soma dos setores`)}
+        ${this.kpi('Sem distribuição', this.n(d.sem), 'pessoas sem nenhuma hora lançada nos setores (CH executada em branco)', d.sem > 0)}
+        ${this.kpi('Horas faltando', this.n(d.faltando), 'pessoas com menos horas nos setores do que a carga contratada', d.faltando > 0)}
+        ${this.kpi('Horas a mais', this.n(d.aMais), 'pessoas com mais horas nos setores do que a carga contratada', d.aMais > 0)}
+      </div>
+      <div class="row g-3">
+        ${this.pergunta('Onde estão as pendências?', 'Unidades (lotação atual) com mais pessoas sem distribuição, com horas faltando ou a mais. As 15 primeiras.', this.canvas('lot-g-unidades', 380), 'col-lg-8')}
+        ${this.pergunta('Em quantos setores cada pessoa atua?', 'Quantas pessoas têm horas lançadas em 1, 2 ou 3 setores.', this.canvas('lot-g-setores', 380), 'col-lg-4')}
+      </div>
+      ${d.invalida ? `<div class="small text-muted mt-2"><i class="bi bi-info-circle me-1"></i>${this.n(d.invalida)} pessoa(s) com CH contratada em branco ou ilegível ficaram fora da conta (ver Plano de Ação).</div>` : ''}`;
+  }
+
+  htmlDados(d) {
+    const linhas = d.unidades.map(u => `<tr><td>${esc(u.nome)}</td><td class="text-end">${this.n(u.pessoas)}</td><td class="text-end">${this.n(u.ok)}</td><td class="text-end">${u.sem || '—'}</td><td class="text-end">${u.faltando || '—'}</td><td class="text-end">${u.aMais || '—'}</td><td class="text-end">${u.invalida || '—'}</td></tr>`).join('');
+    return `
+      <h6 class="fw-bold">Por unidade</h6>
+      <div style="max-height: 360px; overflow:auto;" class="mb-2"><table class="table table-sm table-hover align-middle small mb-0" id="lot-tab-unidades">
+        <thead class="table-light" style="position: sticky; top: 0;"><tr><th>Lotação atual</th><th class="text-end">Pessoas</th><th class="text-end">OK</th><th class="text-end">Sem distribuição</th><th class="text-end">Faltando</th><th class="text-end">A mais</th><th class="text-end">CH inválida</th></tr></thead>
+        <tbody>${linhas}</tbody></table></div>
+      <div class="text-end mb-4"><button class="btn btn-sm btn-light border" onclick="Exportador.copiarTabelaSimples('lot-tab-unidades')"><i class="bi bi-clipboard me-1"></i>Copiar</button></div>
+      <h6 class="fw-bold">Pessoas</h6>
+      <div id="lot-lista"></div>`;
+  }
+
+  htmlAcoes(d) {
+    const por = s => d.pessoas.filter(p => p.situacao === s).sort((a, b) => a.lotacao.localeCompare(b.lotacao) || a.nome.localeCompare(b.nome));
+    const linha = p => [esc(p.nome) + `<div class="text-muted">${esc(p.lotacao)}</div>`, this.h(p.ch), this.h(p.dist), this.dif(p.dif)];
+    return `<div class="row g-3">
+      ${this.acao('bi-slash-circle', 'Sem distribuição', 'pedir à chefia da unidade os setores e as horas semanais da pessoa e lançar em LOTAÇÃO/CH 1–3 no Lotacionograma.',
+        ['Pessoa e unidade', 'Contratada', 'Observação'], por('Sem distribuição').map(p => [linha(p)[0], this.h(p.ch), `<div class="text-start">${esc(p.obs) || '<span class="text-muted">—</span>'}</div>`]), 'Todas as pessoas têm horas distribuídas.', 'col-12')}
+      ${this.acao('bi-dash-circle', 'Horas faltando', 'conferir com a chefia onde estão as horas que faltam (outro setor, afastamento, redução de carga) e completar o lançamento.',
+        ['Pessoa', 'Contratada', 'Distribuída', 'Diferença'], por('Horas faltando').map(linha))}
+      ${this.acao('bi-plus-circle', 'Horas a mais', 'conferir se a carga contratada está certa (ex.: mudou de 36h para 40h) ou se algum setor foi lançado em dobro.',
+        ['Pessoa', 'Contratada', 'Distribuída', 'Diferença'], por('Horas a mais').map(linha))}
+      ${this.acao('bi-question-circle', 'CH contratada inválida', 'corrigir a coluna CH CONTRATADA (está em branco ou com texto, ex.: "****").',
+        ['Pessoa', 'Contratada', 'Distribuída', 'Diferença'], por('CH contratada inválida').map(linha))}
+    </div>`;
+  }
+}
+</script>
